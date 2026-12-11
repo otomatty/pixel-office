@@ -1,0 +1,10 @@
+The attached image is a layout template: a 1024x1024 magenta canvas divided by white lines into a 4x4 grid of 256x256 cells. In each cell, a cyan mark shows the ground line where the character's feet must stand, and its horizontal center.
+
+Draw a pixel-art character sprite sheet on this exact layout, for a top-down HD-2D style virtual office (16-bit JRPG look, chunky clean pixels, no anti-aliasing, dark 1-pixel outline, about 3 heads tall, the character about 170 pixels tall in each cell).
+
+Character: an adult male BASE BODY for a paper-doll avatar system. Bald head with NO hair, simple dot eyes, light skin, wearing only plain light-gray short-sleeve undershirt and light-gray shorts, barefoot. No accessories.
+
+Rows (top to bottom): row 1 facing the viewer (front), row 2 facing left, row 3 facing right, row 4 facing away (back).
+Columns (left to right): a 4-frame walk cycle: frame 1 standing/contact with left foot forward, frame 2 passing pose, frame 3 contact with right foot forward, frame 4 passing pose.
+
+Strict rules: exactly one character per cell, 16 in total. Same size, same proportions and same colors in every cell. Feet on the cyan ground line, body centered on the cell's center. The head must stay at the same height in every cell. Keep the background pure flat magenta (#FF00FF). Do not draw the white grid lines or cyan marks in the result, no text, no shadows.

@@ -1,0 +1,3 @@
+The attached image is a 1024x1024 pixel-art sprite sheet of a bald base-body character: a 4x4 grid of 256x256 cells separated by black lines (rows: front, left, right, back; columns: 4 walk frames) on flat magenta (#FF00FF).
+
+Edit this image: add shoulder-length straight blonde hair with bangs to the character's head in all 16 cells, matching each cell's direction, in the same pixel-art style with a dark outline. Change NOTHING else: every pixel of the body, face, clothes and the black lines must stay exactly as in the input, at the same position. The background MUST remain flat magenta (#FF00FF), never white. Same 1024x1024 size. No text.

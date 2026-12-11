@@ -1,0 +1,5 @@
+The attached image is a 1024x1024 pixel-art sprite sheet of a bald base-body character: a 4x4 grid of 256x256 cells separated by black lines (rows: front, left, right, back; columns: 4 walk frames) on flat magenta (#FF00FF).
+
+Create a matching OVERLAY LAYER sheet for a paper-doll avatar system containing ONLY the BOTTOM GARMENT AND SHOES: beige long chino trousers and dark-brown shoes. Draw them in every one of the 16 cells at exactly the pixel position where they would cover that cell's hips, legs and feet, matching the body's direction and the leg pose of that walk frame, in the same pixel-art style with a dark outline.
+
+Do NOT draw the head, torso, arms, skin or anything else: everything that is not trousers or shoes must be flat magenta (#FF00FF). Keep the same 1024x1024 size, the same 4x4 layout and the same black cell lines. No text.

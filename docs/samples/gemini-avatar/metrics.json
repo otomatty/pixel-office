@@ -1,0 +1,121 @@
+{
+ "base_male": {
+  "head_top_y_range": [
+   6,
+   6
+  ],
+  "feet_y_range": [
+   249,
+   250
+  ],
+  "center_x_range": [
+   122.5,
+   133.0
+  ]
+ },
+ "A_hair": {
+  "background_rgb": [
+   255,
+   255,
+   255
+  ],
+  "background_is_magenta": false,
+  "drew_whole_body": false,
+  "body_pixels_changed_outside_part_pct": 7.49,
+  "part_outside_base_silhouette_pct": 9.2,
+  "part_pixels_per_cell_min_max": [
+   3765,
+   6003
+  ]
+ },
+ "B_hair": {
+  "background_rgb": [
+   255,
+   255,
+   255
+  ],
+  "background_is_magenta": false,
+  "drew_whole_body": true,
+  "body_pixels_changed_outside_part_pct": 4.95,
+  "part_outside_base_silhouette_pct": 2.9,
+  "part_pixels_per_cell_min_max": [
+   3021,
+   5672
+  ]
+ },
+ "B_hair2": {
+  "background_rgb": [
+   251,
+   0,
+   251
+  ],
+  "background_is_magenta": true,
+  "drew_whole_body": true,
+  "body_pixels_changed_outside_part_pct": 0.06,
+  "part_outside_base_silhouette_pct": 16.0,
+  "part_pixels_per_cell_min_max": [
+   5505,
+   9059
+  ]
+ },
+ "A_top": {
+  "background_rgb": [
+   251,
+   0,
+   251
+  ],
+  "background_is_magenta": true,
+  "drew_whole_body": true,
+  "body_pixels_changed_outside_part_pct": 0.06,
+  "part_outside_base_silhouette_pct": 2.4,
+  "part_pixels_per_cell_min_max": [
+   4090,
+   8545
+  ]
+ },
+ "B_top": {
+  "background_rgb": [
+   251,
+   0,
+   251
+  ],
+  "background_is_magenta": true,
+  "drew_whole_body": true,
+  "body_pixels_changed_outside_part_pct": 0.06,
+  "part_outside_base_silhouette_pct": 2.8,
+  "part_pixels_per_cell_min_max": [
+   3997,
+   7944
+  ]
+ },
+ "A_bottom": {
+  "background_rgb": [
+   251,
+   2,
+   251
+  ],
+  "background_is_magenta": true,
+  "drew_whole_body": false,
+  "body_pixels_changed_outside_part_pct": 0.0,
+  "part_outside_base_silhouette_pct": 2.8,
+  "part_pixels_per_cell_min_max": [
+   3232,
+   5085
+  ]
+ },
+ "base_female_vs_male": {
+  "head_top_dy_range": [
+   0,
+   0
+  ],
+  "feet_dy_range": [
+   0,
+   0
+  ],
+  "center_dx_range": [
+   -1.0,
+   0.5
+  ],
+  "silhouette_overlap_pct": 97.8
+ }
+}

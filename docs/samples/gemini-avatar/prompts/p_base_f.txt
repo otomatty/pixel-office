@@ -1,0 +1,5 @@
+The attached image is a 1024x1024 pixel-art sprite sheet of a bald base-body character: a 4x4 grid of 256x256 cells separated by black lines (rows: front, left, right, back; columns: 4 walk frames) on flat magenta (#FF00FF).
+
+Create the FEMALE base body for the same paper-doll avatar system, as a new sprite sheet with exactly the same layout: same 1024x1024 size, same 4x4 grid with black lines, same rows (front, left, right, back) and the same 4 walk frames, each character standing at the same position in its cell, with the same head top height, the same foot line and the same walk poses as the input.
+
+Character: adult female base body, bald head with NO hair, simple dot eyes, light skin, slightly narrower shoulders and waist, wearing only a plain light-gray short-sleeve undershirt and light-gray shorts, barefoot. Same pixel-art style, same pixel size, dark outline. Background flat magenta (#FF00FF). No text.

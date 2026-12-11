@@ -1,0 +1,5 @@
+The attached image is a 1024x1024 pixel-art sprite sheet of a bald base-body character: a 4x4 grid of 256x256 cells separated by black lines (rows: front, left, right, back; columns: 4 walk frames) on flat magenta (#FF00FF).
+
+Create a matching OVERLAY LAYER sheet for a paper-doll avatar system containing ONLY the HAIR: short dark-brown hair with a side part. Draw the hair in every one of the 16 cells at exactly the pixel position where it would sit on that cell's head, matching the head's direction (front, left, right, back) and its position in that frame, in the same pixel-art style with a dark outline.
+
+Do NOT draw the body, face, skin, clothes or anything else: everything that is not hair must be flat magenta (#FF00FF). Keep the same 1024x1024 size, the same 4x4 layout and the same black cell lines. No text.
