@@ -1,0 +1,729 @@
+import { drawSky } from './sky'
+import '@fontsource/pixelify-sans/latin-700.css'
+import '@fontsource-variable/noto-sans-jp'
+import './style.css'
+import {
+  ArrowRight,
+  BellRing,
+  ChevronDown,
+  CircleHelp,
+  Crosshair,
+  DoorOpen,
+  MessageSquareText,
+  Mic,
+  MicOff,
+  Minus,
+  MonitorUp,
+  Plus,
+  Send,
+  Settings as Cog,
+  Smile,
+  Users,
+  Video,
+  VideoOff,
+} from 'lucide'
+import type { OfficeView } from './view'
+import { OfficeMedia } from './media'
+import { OfficeSocket } from './socket'
+import { canWalk } from './layout'
+import { demoTeam } from './demo'
+import { admin, deviceFields, editAvatar, help, loadDevices, showSettings } from './forms'
+import {
+  $,
+  action,
+  api,
+  badge,
+  brand,
+  closePanel,
+  closePopup,
+  escape,
+  icon,
+  openPanel,
+  panel,
+  popup,
+  portrait,
+  presenceNames,
+  tip,
+  ui,
+  video,
+} from './ui'
+import type {
+  Chat,
+  ClientEvent,
+  Player,
+  Presence,
+  Profile,
+  ServerEvent,
+  Session,
+  Settings,
+} from './types'
+
+const query = new URLSearchParams(location.search)
+const invite = query.get('invite')
+const world = $('#world')
+let me: Profile
+let demo = false
+let iceServers: RTCIceServer[] | undefined
+let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: OfficeMedia
+let others = new Map<string, Player>()
+let messages: Chat[] = []
+let team: Player[] = []
+let settingsTimer = 0
+let meterTimer = 0
+let unread = 0
+let remoteFrame = 0
+let firstJoin = true
+let entering = false
+
+function welcome(title: string, body: string) {
+  ui.innerHTML = `<section class="welcome surface">${brand}<h1>${title}</h1>${body}</section>`
+}
+function login(denied = false) {
+  welcome(
+    denied ? 'オフィスに入れません' : invite ? 'オフィスに招待されました' : 'オフィスにログイン',
+    `
+    <p>${denied ? '管理者に招待を依頼するか、招待されたアカウントでログインしてください。' : 'pixel-office は招待制です。招待されたメールアドレスでログインしてください。'}</p>
+    <a class="btn primary full" href="/api/login${invite ? '?invite=' + encodeURIComponent(invite) : ''}">${demo ? 'デモにログイン' : 'Google でログイン'} ${icon(ArrowRight)}</a>`,
+  )
+}
+
+async function start() {
+  const session = await api<Session>('session')
+  demo = session.demo
+  iceServers = session.iceServers
+  if (query.has('denied') || invite || !session.user) return login(query.has('denied'))
+  me = session.user
+  if (me.first) editAvatar(me, prepare)
+  else if (demo && !query.has('ready')) await enter()
+  else prepare()
+}
+function initMedia() {
+  media = new OfficeMedia({
+    send: (to, data) => socket?.send({ type: 'signal', to, data }),
+    change: mediaChanged,
+    error: tip,
+    iceServers,
+  })
+}
+
+function prepare() {
+  if (!media) initMedia()
+  welcome(
+    '入室の準備',
+    `
+    <div class="person">${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}</div>
+    <div id="preview"></div>
+    <div class="device-check">${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}<meter aria-label="マイク入力" min="0" max="1" value="0"></meter></div>
+    ${deviceFields}
+    <label class="field">在席状況<select name="presence">${Object.entries(presenceNames)
+      .map(([k, label]) => '<option value="' + k + '">' + label + '</option>')
+      .join('')}</select></label>
+    <p>マイク・カメラはブラウザで許可すると使えます。8 m 以内の人に届きます。録音・録画は禁止です。</p>
+    ${action('enter', 'オフィスに入る', 'オフィスに入る ' + icon(ArrowRight), 'btn primary full')}
+    ${action('logout', 'ログアウト', 'ログアウト', 'row center')}`,
+  )
+  for (const kind of ['camera', 'mic'] as const) {
+    const select = $<HTMLSelectElement>('select[name=' + kind + ']', ui)
+    select.onchange = () => {
+      me.settings[kind] = select.value
+      void media.switchDevice(kind, select.value)
+    }
+  }
+  const presence = $<HTMLSelectElement>('select[name=presence]')
+  presence.value = me.presence
+  presence.onchange = () => setPresence(presence.value as Presence)
+  mediaChanged()
+  const meter = $<HTMLMeterElement>('meter', ui)
+  clearInterval(meterTimer)
+  meterTimer = window.setInterval(() => {
+    if (!document.hidden) meter.value = media.level
+  }, 100)
+}
+function hud() {
+  ui.innerHTML = `
+  <div class="top-left surface">${brand}<span class="link-state" role="status" title="接続中"><i></i><i></i><i></i><i></i></span></div>
+  <div class="top-right group">
+    ${action('members', 'メンバー', icon(Users, 22) + '<b id="count">1</b>', 'key members-key')}
+    ${action('settings', '設定', icon(Cog, 23))}
+    ${action('help', '操作ガイド', icon(CircleHelp, 23))}
+  </div>
+  <div id="videos"></div>
+  <button id="profile" data-action="presence" aria-label="在席状況" class="surface"></button>
+  <nav class="dock surface" aria-label="通話コントロール">
+    ${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}${action('share', '画面共有を開始', '')}
+    <span class="divider"></span>
+    ${action('reactions', 'リアクション', icon(Smile, 25))}
+    ${action('chat', 'チャット', icon(MessageSquareText, 24) + '<span id="unread" hidden></span>')}
+    <span class="divider"></span>
+    ${action('exit', '退出', icon(DoorOpen, 24), 'key leave')}
+  </nav>
+  <div class="zoom group">
+    ${action('closer', '拡大', icon(Plus))}${action('reset', '視点をリセット', icon(Crosshair))}${action('further', '縮小', icon(Minus))}
+  </div>
+  <div id="network">接続中…</div>`
+  profile()
+}
+function profile() {
+  if (!view) return
+  $('#profile').innerHTML =
+    portrait(me.avatar) +
+    '<span class="my-name">' +
+    escape(me.name) +
+    badge(me.presence) +
+    '</span>' +
+    icon(ChevronDown, 18)
+}
+async function enter() {
+  if (view || entering) return
+  entering = true
+  try {
+    const { OfficeView } = await import('./view')
+    firstJoin = true
+    if (!media) initMedia()
+    if (navigator.userActivation?.isActive) media.resume()
+    closePanel()
+    view = new OfficeView(
+      world,
+      me,
+      me.settings,
+      ({ x, z, dir }) => {
+        socket?.send({ type: 'update', patch: { x, z, dir } })
+        mix()
+      },
+      () => {
+        mix()
+        clearTimeout(settingsTimer)
+        settingsTimer = window.setTimeout(
+          () => saveSettings(me.settings).catch((err) => tip(err.message)),
+          650,
+        )
+      },
+      (id) => (id === me.id ? presencePopup() : members(id)),
+    )
+    clearInterval(meterTimer)
+    hud()
+    mediaChanged()
+    socket = new OfficeSocket(receive, lost)
+  } finally {
+    entering = false
+  }
+}
+function stop() {
+  clearInterval(meterTimer)
+  clearTimeout(settingsTimer)
+  clearTimeout(remoteFrame)
+  remoteFrame = 0
+  team = []
+  socket?.dispose()
+  socket = undefined
+  media?.dispose()
+  view?.dispose()
+  view = undefined
+  world.replaceChildren()
+  $('#knocks').replaceChildren()
+  others.clear()
+  messages = []
+  unread = 0
+  closePanel()
+}
+function lost(code: number) {
+  if ([4001, 4002, 4003].includes(code)) {
+    stop()
+    welcome(
+      (
+        {
+          4001: 'ログインが必要です',
+          4002: '別のタブで入室しました',
+          4003: 'オフィスは満員です',
+        } as Record<number, string>
+      )[code],
+      '<a class="btn primary full" href="/?ready">準備画面に戻る</a>',
+    )
+    return
+  }
+  media.leave()
+  others.clear()
+  roster()
+  renderVideos()
+  $('#network').hidden = false
+  $('#network').textContent = '再接続中…'
+  $('.link-state').classList.remove('live')
+  $('.link-state').title = '再接続中'
+  const connection = socket
+  void api<Session>('session')
+    .then((session) => {
+      if (socket === connection && !connection?.connected && session.user?.id !== me.id) lost(4001)
+    })
+    .catch(() => {})
+}
+function transmit(event: ClientEvent) {
+  if (socket?.send(event)) return true
+  tip('接続を確認しています。しばらくしてからお試しください。')
+  return false
+}
+function receive(event: ServerEvent) {
+  switch (event.type) {
+    case 'init': {
+      const initial = event.players.find((p) => p.id === me.id)
+      // The server moves a newly arrived player out of occupied spaces.
+      // On reconnection keep the latest local position, including offline movement.
+      if (firstJoin && initial) Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir })
+      firstJoin = false
+      others = new Map(event.players.filter((p) => p.id !== me.id).map((p) => [p.id, p]))
+      messages = event.messages
+      $('#network').hidden = true
+      $('.link-state').classList.add('live')
+      $('.link-state').title = '接続済み'
+      transmit({
+        type: 'update',
+        patch: { x: me.x, z: me.z, dir: me.dir, presence: me.presence, ...flags() },
+      })
+      roster()
+      renderChat()
+      break
+    }
+    case 'join':
+      if (event.player.id !== me.id) others.set(event.player.id, event.player)
+      roster()
+      break
+    case 'leave':
+      others.delete(event.id)
+      roster()
+      break
+    case 'update': {
+      if (event.id === me.id) {
+        if (event.patch.share === false && media.share) void media.toggle('share')
+        return
+      }
+      const player = others.get(event.id)
+      if (!player) return
+      const nearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
+      Object.assign(player, event.patch)
+      // Merge concurrent position packets before updating 3D and audio. Media
+      // switches and crossing the audible boundary still take effect immediately.
+      const urgent =
+        event.patch.presence || ['audio', 'video', 'share'].some((k) => k in event.patch)
+      const nowNearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
+      if (urgent || nearby !== nowNearby) mix()
+      if (!remoteFrame)
+        remoteFrame = window.setTimeout(() => {
+          remoteFrame = 0
+          view?.sync(team)
+          mix()
+        }, 30)
+      if (event.patch.presence) updateMembers()
+      break
+    }
+    case 'signal':
+      mix()
+      media.receive(event.from, event.data)
+      break
+    case 'knock':
+      incomingKnock(event.from)
+      break
+    case 'reaction':
+      view?.react(event.from, event.emoji)
+      break
+    case 'chat':
+      messages.push(event.message)
+      if (messages.length > 100) messages.shift()
+      if (panel.dataset.page === 'chat') renderChat()
+      else if (event.message.from !== me.id) {
+        $('#unread').hidden = false
+        $('#unread').textContent = String(++unread)
+      }
+      break
+    case 'error':
+      tip(event.message)
+      break
+  }
+}
+function roster() {
+  team = [me, ...(demo && !others.size ? demoTeam() : others.values())]
+  $('#count').textContent = String(team.length)
+  $('.members-key').title = demo && !others.size ? 'メンバー（デモ5人を含む）' : 'メンバー'
+  view?.sync(team)
+  updateMembers()
+  mix()
+}
+function mix() {
+  if (socket?.connected) media.update(me, [...others.values()], me.settings.yaw)
+}
+function flags() {
+  return {
+    audio: media.mic,
+    video: media.camera,
+    share: media.share,
+    speaking: media.speaking.has(me.id),
+  }
+}
+function mediaChanged() {
+  const changed =
+    me.audio !== media.mic ||
+    me.video !== media.camera ||
+    me.share !== media.share ||
+    me.speaking !== media.speaking.has(me.id)
+  Object.assign(me, flags())
+  if (view && changed) {
+    socket?.send({ type: 'update', patch: flags() })
+    view.sync(team.length ? team : [me])
+  }
+  const controls = [
+    ['mic', media.mic, media.mic ? 'マイクをオフ' : 'マイクをオン', media.mic ? Mic : MicOff],
+    [
+      'camera',
+      media.camera,
+      media.camera ? 'カメラをオフ' : 'カメラをオン',
+      media.camera ? Video : VideoOff,
+    ],
+    ['share', media.share, media.share ? '画面共有を停止' : '画面共有を開始', MonitorUp],
+  ] as const
+  for (const [kind, on, title, image] of controls) {
+    const btn = $('[data-action=' + kind + ']', ui)
+    if (!btn) continue
+    btn.setAttribute('aria-label', title)
+    btn.setAttribute('aria-pressed', String(on))
+    btn.title = title
+    btn.innerHTML = icon(image, 24)
+    btn.classList.toggle('active', on)
+  }
+  if (view) renderVideos()
+  else if ($('#preview')) {
+    $('#preview').replaceChildren(...(media.preview ? [video(media.preview)] : []))
+    void loadDevices(me.settings, ui)
+  }
+}
+function renderVideos() {
+  const strip = $('#videos')
+  const visible = new Set<MediaStream>()
+  function attach(stream: MediaStream | undefined, p: Player, screen: boolean) {
+    if (!stream) return
+    visible.add(stream)
+    if ([...strip.querySelectorAll('video')].some((el) => el.srcObject === stream)) return
+    const tile = document.createElement('button')
+    tile.className = screen ? 'tile screen' : 'tile'
+    tile.append(
+      video(stream, p === me ? 'local-video' : 'remote-video'),
+      document.createElement('span'),
+    )
+    tile.lastChild!.textContent = p.name + (screen ? '・画面共有' : '')
+    tile.onclick = () => {
+      openPanel('video', escape(p.name) + (screen ? ' の画面' : ''), '', true)
+      $('section', panel).append(video(stream))
+    }
+    strip.append(tile)
+  }
+  attach(media.screen, me, true)
+  attach(media.preview, me, false)
+  for (const [id, streams] of media.streams) {
+    const player = others.get(id)
+    if (player) {
+      attach(streams.share, player, true)
+      attach(streams.camera, player, false)
+    }
+  }
+  for (const el of strip.querySelectorAll('video'))
+    if (!visible.has(el.srcObject as MediaStream)) el.parentElement?.remove()
+  if (
+    panel.dataset.page === 'video' &&
+    !visible.has($<HTMLVideoElement>('video', panel).srcObject as MediaStream)
+  )
+    closePanel()
+}
+async function saveSettings(draft: Settings) {
+  clearTimeout(settingsTimer)
+  const previous = { ...me.settings }
+  const settings = { ...draft }
+  await api('profile', 'PATCH', { settings })
+  if (draft !== me.settings) {
+    Object.assign(me.settings, settings)
+    view?.refresh()
+    for (const kind of ['mic', 'camera'] as const) {
+      if (previous[kind] !== settings[kind]) await media.switchDevice(kind, settings[kind])
+    }
+  }
+}
+function setPresence(presence: Presence) {
+  me.presence = presence
+  if (presence !== 'ok') {
+    for (const kind of ['mic', 'camera', 'share'] as const) if (media[kind]) void media.toggle(kind)
+    $('#knocks').replaceChildren()
+  }
+  socket?.send({ type: 'update', patch: { presence } })
+  if (view) {
+    profile()
+    roster()
+  }
+  closePopup()
+}
+function presencePopup() {
+  if (popup.className === 'surface presence') return closePopup()
+  popup.className = 'surface presence'
+  popup.innerHTML =
+    (Object.keys(presenceNames) as Presence[])
+      .map((p) =>
+        action(
+          'presence-' + p,
+          presenceNames[p],
+          badge(p),
+          'row ' + (me.presence === p ? 'chosen' : ''),
+        ),
+      )
+      .join('') + '<p>集中中・離席では通話とノックが止まります</p>'
+}
+function members(id?: string) {
+  openPanel('members', 'メンバー', '<div id="people"></div>')
+  if (id) panel.dataset.selected = id
+  else delete panel.dataset.selected
+  updateMembers()
+}
+function updateMembers() {
+  if (panel.dataset.page !== 'members') return
+  const selected = panel.dataset.selected
+  const list = $('#people')
+  list.replaceChildren()
+  for (const p of [...team].sort((a, b) => Number(b.id === selected) - Number(a.id === selected))) {
+    const row = document.createElement('div')
+    row.className = 'person' + (p.id === selected ? ' chosen' : '')
+    row.innerHTML =
+      portrait(p.avatar) +
+      '<div class="grow">' +
+      escape(p.name) +
+      (p === me ? '（自分）' : '') +
+      badge(p.presence) +
+      '</div>'
+    if (p !== me) {
+      row.insertAdjacentHTML(
+        'beforeend',
+        action('knock', 'ノック', icon(BellRing, 16) + ' ノック', 'btn small'),
+      )
+      const knock = $<HTMLButtonElement>('button', row)
+      knock.disabled = p.presence !== 'ok'
+      knock.onclick = () => {
+        if (p.id.startsWith('demo-')) {
+          view?.react(p.id, '👋')
+          tip('デモメンバーが手を振りました')
+        } else if (transmit({ type: 'knock', to: p.id })) tip(p.name + ' さんをノックしました')
+        closePanel()
+      }
+    }
+    list.append(row)
+  }
+  if (demo && !others.size)
+    list.insertAdjacentHTML(
+      'beforeend',
+      '<p>デモメンバーを表示中です。別のブラウザで入室すると、実際のメンバーだけが表示されます。</p>',
+    )
+}
+function incomingKnock(id: string) {
+  const p = others.get(id)
+  if (!p || me.presence !== 'ok') return
+  const text = p.name + ' さんが呼んでいます'
+  if (document.hidden && window.Notification?.permission === 'granted') {
+    try {
+      new Notification('pixel-office', { body: text, tag: 'knock' }).onclick = () => window.focus()
+    } catch {}
+  }
+  const box = $('#knocks')
+  box.innerHTML =
+    '<div class="surface knock">' +
+    icon(BellRing) +
+    escape(text) +
+    action('go', '行く', '行く', 'btn small primary') +
+    action('later', 'あとで', 'あとで', 'btn small') +
+    '</div>'
+  const knock = box.firstElementChild!
+  setTimeout(() => knock.remove(), 30000)
+  $('[data-action=later]').onclick = () => knock.remove()
+  $('[data-action=go]').onclick = () => {
+    knock.remove()
+    if (!others.has(id)) return tip('相手は退出しました')
+    for (let i = 0; i < 12; i++) {
+      const x = p.x + 1.25 * Math.cos((i * Math.PI) / 6),
+        z = p.z + 1.25 * Math.sin((i * Math.PI) / 6)
+      if (!canWalk(x, z)) continue
+      view?.relocate(x, z)
+      transmit({ type: 'update', patch: { x, z } })
+      view?.sync(team)
+      mix()
+      return
+    }
+  }
+}
+function chat() {
+  openPanel(
+    'chat',
+    'チャット',
+    '<div class="chat-note">フロア全員・30日間保存</div><div id="messages" role="log"></div><form id="compose"><input required maxlength="500" placeholder="メッセージを入力" aria-label="メッセージを入力"><button class="btn primary" aria-label="送信">' +
+      icon(Send, 19) +
+      '</button></form>',
+  )
+  unread = 0
+  $('#unread').hidden = true
+  renderChat()
+  const input = $<HTMLInputElement>('#compose input')
+  input.focus()
+  $('#compose').onsubmit = (e) => {
+    e.preventDefault()
+    if (input.value.trim() && transmit({ type: 'chat', body: input.value.trim() })) input.value = ''
+    input.focus()
+  }
+}
+function renderChat() {
+  const log = $('#messages')
+  if (!log) return
+  log.innerHTML = messages.length
+    ? messages
+        .map((m) => {
+          const time = new Date(m.time).toLocaleString('ja-JP', {
+            month: 'numeric',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+          return `<article class="${m.from === me.id ? 'mine' : ''}"><b>${escape(m.name)}</b><time>${time}</time><div>${escape(m.body)}</div></article>`
+        })
+        .join('')
+    : '<p class="empty">まだメッセージはありません</p>'
+  log.scrollTop = log.scrollHeight
+}
+async function dispatch(id: string) {
+  if (panel.dataset.page === id && ['chat', 'settings', 'members', 'help'].includes(id))
+    return closePanel()
+  switch (id) {
+    case 'close':
+      closePanel()
+      break
+    case 'members':
+      members()
+      break
+    case 'presence':
+      presencePopup()
+      break
+    case 'chat':
+      chat()
+      break
+    case 'settings':
+      showSettings(me, saveSettings, demo)
+      break
+    case 'admin':
+      await admin()
+      break
+    case 'avatar':
+      editAvatar(me, () => {
+        if (view) {
+          profile()
+          roster()
+        } else prepare()
+      })
+      break
+    case 'enter':
+      media.resume()
+      await saveSettings(me.settings)
+      await enter()
+      break
+    case 'exit':
+      openPanel(
+        'exit',
+        'オフィスを退出しますか？',
+        '<p>通話と画面共有を終了し、準備画面に戻ります。</p><div class="actions">' +
+          action('close', 'キャンセル', 'キャンセル', 'btn') +
+          action('confirm', '退出する', '退出する', 'btn primary') +
+          '</div>',
+        true,
+      )
+      break
+    case 'confirm':
+      void saveSettings(me.settings).catch((err) => tip(err.message))
+      stop()
+      initMedia()
+      prepare()
+      break
+    case 'logout':
+      await api('logout', 'POST')
+      stop()
+      login()
+      break
+    case 'notifications':
+      if (!window.Notification) return tip('このブラウザでは通知が使えません')
+      tip(
+        (await Notification.requestPermission()) === 'granted'
+          ? 'ノックの通知を許可しました'
+          : 'ブラウザの通知設定を確認してください',
+      )
+      break
+    case 'help':
+      help()
+      break
+    case 'closer':
+      view?.zoom(-3)
+      break
+    case 'further':
+      view?.zoom(3)
+      break
+    case 'reset':
+      view?.reset()
+      break
+    case 'mic':
+    case 'camera':
+    case 'share':
+      if (me.presence !== 'ok') return tip('在席状況を「話しかけてOK」に変更してください')
+      if (id === 'share' && !media.share && team.some((p) => p !== me && p.share))
+        return tip('すでに画面共有中のメンバーがいます')
+      await media.toggle(id, id === 'share' ? undefined : me.settings[id])
+      if (me.presence !== 'ok' && media[id]) await media.toggle(id)
+      break
+    case 'reactions':
+      if (popup.className === 'surface reactions') return closePopup()
+      popup.className = 'surface reactions'
+      popup.innerHTML = ['👋', '👍', '❤️', '👏', '🎉', '☕', '😂', '💡']
+        .map((emoji) => action('react-' + emoji, emoji, emoji, 'bare'))
+        .join('')
+      break
+    default:
+      if (id.startsWith('presence-')) setPresence(id.slice(9) as Presence)
+      if (id.startsWith('react-')) {
+        transmit({ type: 'reaction', emoji: id.slice(6) })
+        closePopup()
+      }
+  }
+}
+document.addEventListener('click', (e) => {
+  const el = e.target as HTMLElement
+  const btn = el.closest<HTMLElement>('[data-action]')
+  const id = btn?.dataset.action
+  if (
+    !popup.contains(el) &&
+    !el.closest('.nameplate.self') &&
+    id !== 'presence' &&
+    id !== 'reactions'
+  )
+    closePopup()
+  if (id) void dispatch(id).catch((err) => tip(err.message))
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (popup.firstChild) closePopup()
+    else if (!me?.first) closePanel()
+  }
+})
+document.addEventListener('pointerdown', () => media?.resume())
+document.addEventListener('keydown', () => media?.resume(), { once: true })
+window.addEventListener('pagehide', () => {
+  if (media) stop()
+})
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) location.reload()
+})
+const sky = drawSky()
+sky.id = 'sky'
+sky.setAttribute('aria-hidden', 'true')
+document.body.prepend(sky)
+welcome('接続中…', '')
+start().catch((err) => {
+  console.error(err)
+  welcome(
+    'オフィスを開けませんでした',
+    '<p>ネットワークと WebGL 2 の設定をご確認ください。</p><a class="btn primary" href="/">再読み込み</a>',
+  )
+})

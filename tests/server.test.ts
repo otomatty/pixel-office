@@ -1,0 +1,182 @@
+import { expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { placePlayer } from '../server/room'
+import { canWalk, spawn } from '../src/layout'
+import { defaultAvatar, defaultSettings } from '../src/types'
+import { day, publicPlayer, Store } from '../server/store'
+import { sanitizePatch, validAvatar, validSettings } from '../server/validation'
+import { googleIdentity, startGoogle } from '../server/google'
+
+// Exercise the actual SQLite queries using the synchronous subset of the Workers SQL API.
+function database() {
+  const db = new Database(':memory:')
+  db.exec('PRAGMA foreign_keys=ON')
+  return new Store({
+    exec(statement: string, ...args: string[]) {
+      if (statement.includes('CREATE TABLE')) return db.exec(statement)
+      const rows = db.query(statement).all(...args)
+      return {
+        toArray: () => rows,
+        one: () => {
+          expect(rows).toHaveLength(1)
+          return rows[0]
+        },
+      }
+    },
+  } as unknown as SqlStorage)
+}
+
+const owner = { email: 'owner@example.org', name: 'オーナー', sub: 'google-1' }
+const member = { email: 'guest@example.org', name: 'メンバー', sub: 'google-2' }
+
+test('only the bootstrap address and explicitly invited verified identities can enter', () => {
+  const users = database()
+  expect(users.google(member, owner.email)).toBeUndefined()
+  const admin = users.google(owner, owner.email)!
+  expect(admin.admin).toBe(true)
+  expect(users.remove(admin.id)).toBe(false)
+  expect(users.google(member, member.email)).toBeUndefined()
+  expect(users.invite(member.email)?.invited).toBe(true)
+  expect(users.invite(member.email)).toBeUndefined()
+  const person = users.google(member, owner.email)!
+  expect(person.first).toBe(true)
+  expect(person).toMatchObject({ x: 0, z: 6.6 })
+  expect(canWalk(person.x, person.z)).toBe(true)
+  expect(person.admin).toBe(false)
+  expect(users.google({ ...member, sub: 'other-google-user' }, owner.email)).toBeUndefined()
+  expect(users.google(member, owner.email)?.id).toBe(person.id)
+})
+
+test('profile and position persist across sessions, revocation invalidates all tokens and anonymizes chat', () => {
+  const db = database()
+  const admin = db.google(owner, owner.email)!
+  db.invite(member.email)
+  const user = db.google(member, owner.email)!
+  const first = db.login(user.id)
+  const second = db.login(user.id)
+  const settings = { ...defaultSettings, mic: 'device-A', distance: 20 }
+  db.save({ ...user, first: false, settings })
+  db.checkpoint({ ...publicPlayer(user), x: 1, z: 1, dir: 2, presence: 'focus' })
+  expect(db.session(second)?.user).toMatchObject({
+    x: 1,
+    z: 1,
+    dir: 2,
+    presence: 'focus',
+    settings,
+    first: false,
+  })
+  const chat = { id: 'a', body: 'おはよう', from: user.id, name: user.name, time: Date.now() }
+  db.chat(chat)
+  db.chat({ ...chat, id: 'b', from: admin.id, time: Date.now() - 31 * day })
+  expect(db.history()).toEqual([chat])
+  db.logout(first)
+  expect(db.session(first)).toBeUndefined()
+  expect(db.session(second)).toBeDefined()
+  expect(db.remove(user.id)).toBe(true)
+  expect(db.session(second)).toBeUndefined()
+  expect(db.history()).toEqual([{ ...chat, name: '削除済みメンバー', from: '' }])
+  expect(db.google(member, owner.email)).toBeUndefined()
+})
+
+test('WS patches only change allowed fields, enforce boundaries, and stop media on focus', () => {
+  const player = publicPlayer(database().google(owner, owner.email)!)
+  expect(player).not.toHaveProperty('email')
+  expect(player).not.toHaveProperty('settings')
+  expect(sanitizePatch(player, { x: 1000, z: 0 })).toBeUndefined()
+  const attemptedRename = { x: 0, z: 1, id: 'fake', name: '偽名' }
+  expect(sanitizePatch(player, attemptedRename)).toEqual({
+    x: 0,
+    z: 1,
+  })
+  expect(
+    sanitizePatch(player, {
+      presence: 'focus',
+      speaking: true,
+      share: true,
+      video: true,
+      audio: true,
+    }),
+  ).toEqual({ presence: 'focus', speaking: false, share: false, video: false, audio: false })
+  expect(validAvatar({ ...defaultAvatar, base: 2 })).toBe(false)
+  expect(validAvatar({ ...defaultAvatar, hair: 8 })).toBe(false)
+  expect(validSettings({ ...defaultSettings, pitch: 70 })).toBe(false)
+  expect(validSettings(defaultSettings)).toBe(true)
+})
+
+test('Google OAuth requires matching browser state and S256 PKCE', async () => {
+  const credentials = { GOOGLE_CLIENT_ID: 'example', GOOGLE_CLIENT_SECRET: 'unused' }
+  const origin = 'https://office.example.org'
+  const response = await startGoogle(origin, credentials)
+  const params = new URL(response.headers.get('Location')!).searchParams
+  expect(params.get('redirect_uri')).toBe(origin + '/api/callback')
+  expect(params.get('code_challenge_method')).toBe('S256')
+  const oauth = response.headers.get('Set-Cookie')!
+  expect(oauth).toContain('HttpOnly; Secure; SameSite=Lax')
+  expect(oauth).toContain(params.get('state')!)
+  const callback = new Request(origin + '/api/callback?state=invalid&code=example', {
+    headers: { Cookie: oauth },
+  })
+  expect(await googleIdentity(callback, credentials)).toBeUndefined()
+})
+
+test('local demo allows isolated management trials, invited accounts keep normal permissions', () => {
+  const db = database()
+  const alice = db.demo('')!
+  const bob = db.demo('')!
+  expect(alice.admin && bob.admin).toBe(true)
+  expect(alice).toMatchObject(spawn)
+  expect(alice.id).not.toBe(bob.id)
+  const id = db.invite(member.email)!.id
+  expect(db.demo('', id)?.admin).toBe(false)
+  expect(db.demo('', id)).toBeUndefined()
+  const token = db.login(alice.id)
+  db.cleanup(true)
+  expect(db.members().map((m) => m.id)).toEqual([alice.id])
+  expect(db.session(token)?.user.id).toBe(alice.id)
+})
+
+test('fifty clients joining together land on separate walkable spots', () => {
+  const occupied: (typeof spawn)[] = []
+  for (let i = 0; i < 50; i++) {
+    const p = placePlayer(spawn, occupied)
+    expect(canWalk(p.x, p.z)).toBe(true)
+    expect(occupied.every((other) => Math.hypot(other.x - p.x, other.z - p.z) >= 1.1)).toBe(true)
+    occupied.push(p)
+  }
+  expect(occupied[0]).toEqual(spawn)
+})
+
+test('Google OAuth exchanges a bound code and accepts only verified userinfo', async () => {
+  const credentials = { GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'mock' }
+  const callback = (state: string) =>
+    new Request('https://office.example.org/api/callback?code=auth-code&state=' + state, {
+      headers: { Cookie: '__Host-oauth=nonce.verifier' },
+    })
+  const calls: string[] = []
+  let verified = false
+  const provider = async (input: RequestInfo | URL, options?: RequestInit) => {
+    calls.push(String(input))
+    if (String(input) === 'https://oauth2.googleapis.com/token') {
+      expect(options?.method).toBe('POST')
+      expect(Object.fromEntries(options?.body as URLSearchParams)).toEqual({
+        client_id: 'test',
+        client_secret: 'mock',
+        code: 'auth-code',
+        code_verifier: 'verifier',
+        grant_type: 'authorization_code',
+        redirect_uri: 'https://office.example.org/api/callback',
+      })
+      return Response.json({ access_token: 'mock-access-token' })
+    }
+    expect(String(input)).toBe('https://openidconnect.googleapis.com/v1/userinfo')
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer mock-access-token')
+    return Response.json({ ...member, email: member.email.toUpperCase(), email_verified: verified })
+  }
+  const fakeFetch = provider as typeof fetch
+  expect(await googleIdentity(callback('mismatch'), credentials, fakeFetch)).toBeUndefined()
+  expect(calls).toHaveLength(0)
+  expect(await googleIdentity(callback('nonce'), credentials, fakeFetch)).toBeUndefined()
+  verified = true
+  expect(await googleIdentity(callback('nonce'), credentials, fakeFetch)).toEqual(member)
+  expect(calls).toHaveLength(4)
+})

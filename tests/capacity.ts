@@ -1,0 +1,140 @@
+// Run with "bun tests/capacity.ts". Own the server so no persistent office gets test users.
+import assert from 'node:assert/strict'
+import type { ClientEvent, ServerEvent, Session } from '../src/types'
+
+const host = '127.0.0.1:5186'
+const origin = 'http://' + host
+const server = Bun.spawn(
+  [
+    './node_modules/.bin/vp',
+    'dev',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    '5186',
+    '--strictPort',
+    '--bypass-lock',
+  ],
+  {
+    cwd: import.meta.dir + '/..',
+    env: {
+      ...process.env,
+      NO_COLOR: '1',
+      PIXEL_EPHEMERAL: '1',
+      CLOUDFLARE_CF_FETCH_ENABLED: 'false',
+    },
+    stdout: 'pipe',
+    stderr: 'inherit',
+  },
+)
+
+async function waitFor(check: () => boolean, label: string) {
+  const until = Date.now() + 15_000
+  while (!check()) {
+    assert.equal(
+      server.exitCode,
+      null,
+      'Local dev server exited unexpectedly. Last step was ' + label,
+    )
+    assert(Date.now() < until, 'Timeout waiting for ' + label)
+    await Bun.sleep(20)
+  }
+}
+
+// The browser DOM declarations omit Bun's WebSocket headers option.
+const Client = WebSocket as typeof WebSocket &
+  (new (url: string, options: Bun.WebSocketOptions) => WebSocket)
+const sockets: WebSocket[] = []
+async function connect() {
+  const res = await fetch(origin + '/api/session', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  })
+  assert.equal(res.status, 200)
+  const { user, demo }: Session = await res.json()
+  assert(demo && user && user.email.endsWith('@demo.invalid'), 'Expected a generated demo account')
+  const cookie = res.headers
+    .getSetCookie()
+    .map((header) => header.split(';')[0])
+    .join('; ')
+  const socket = new Client('ws://' + host + '/api/ws', { headers: { cookie, origin } })
+  sockets.push(socket)
+  const events: ServerEvent[] = []
+  socket.onmessage = ({ data }) => events.push(JSON.parse(data))
+  const send = (event: ClientEvent) => socket.send(JSON.stringify(event))
+  return { id: user.id, socket, events, send }
+}
+
+// Only contact this process after it has acquired the port itself.
+let startup = ''
+const decoder = new TextDecoder()
+const output = server.stdout.pipeTo(
+  new WritableStream({
+    write(chunk) {
+      startup += decoder.decode(chunk)
+    },
+  }),
+)
+try {
+  await waitFor(() => startup.includes(host), 'an isolated local Vite server')
+  const clients: Awaited<ReturnType<typeof connect>>[] = []
+  for (let index = 0; index < 50; index++) {
+    const client = await connect()
+    await waitFor(() => client.events.length > 0, 'initial roster of client ' + (index + 1))
+    const first = client.events[0]
+    assert(first.type === 'init')
+    assert.equal(first.players.length, index + 1)
+    assert(first.players.some((p) => p.id === client.id))
+    clients.push(client)
+  }
+  assert.equal(new Set(clients.map((client) => client.id)).size, 50)
+
+  const overflow = await connect()
+  await waitFor(() => overflow.socket.readyState === WebSocket.CLOSED, '51st client to be refused')
+  assert(overflow.events.some((event) => event.type === 'disconnect' && event.code === 4003))
+  assert(!overflow.events.some((event) => event.type === 'init'))
+
+  for (const index of [0, 24, 49]) {
+    const sender = clients[index]
+    const z = 0.5 - index / 20
+    sender.send({ type: 'update', patch: { x: 0, z } })
+    await waitFor(
+      () =>
+        clients.every(
+          (peer) =>
+            peer === sender ||
+            peer.events.some(
+              (event) =>
+                event.type === 'update' &&
+                event.id === sender.id &&
+                event.patch.x === 0 &&
+                event.patch.z === z,
+            ),
+        ),
+      'position to reach all 49 peers',
+    )
+  }
+  const body = 'ローカルの同時接続テスト'
+  clients[49].send({ type: 'chat', body })
+  await waitFor(
+    () =>
+      clients.every((peer) =>
+        peer.events.some(
+          (event) =>
+            event.type === 'chat' &&
+            event.message.from === clients[49].id &&
+            event.message.body === body,
+        ),
+      ),
+    'chat to reach all 50 clients',
+  )
+  assert(clients.every((peer) => peer.socket.readyState === WebSocket.OPEN))
+  console.log(
+    '50 connected, 51st rejected (4003), 3 × 49 position deliveries and 50 chat deliveries verified.',
+  )
+} finally {
+  for (const socket of sockets) socket.close()
+  server.kill()
+  await server.exited
+  await output
+}

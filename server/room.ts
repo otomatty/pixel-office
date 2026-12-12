@@ -1,0 +1,212 @@
+import { canWalk, spawn } from '../src/layout'
+import type { Changes, ClientEvent, Player, Profile, ServerEvent } from '../src/types'
+import { Store, publicPlayer } from './store'
+import { sanitizePatch } from './validation'
+
+const reactions = ['👋', '👍', '❤️', '👏', '🎉', '☕', '😂', '💡']
+type Attachment = {
+  player: Player
+  expires: number
+  token: string
+  saved: number
+  knocked: number
+}
+type Peer = Attachment & { socket: WebSocket; window: number; received: number; posts: number }
+
+function send(socket: WebSocket, event: ServerEvent) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
+}
+
+function persist({ player, expires, token, saved, knocked, socket }: Peer) {
+  socket.serializeAttachment({ player, expires, token, saved, knocked } satisfies Attachment)
+}
+
+// Decide at connection time. Multiple browsers can finish /session before any
+// socket is connected, and returning users can have the same saved coordinates.
+export function placePlayer(preferred: typeof spawn, occupied: (typeof spawn)[]) {
+  const free = (x: number, z: number) =>
+    canWalk(x, z) && occupied.every((p) => Math.hypot(p.x - x, p.z - z) >= 1.1)
+  const { x, z } = preferred
+  if (free(x, z)) return { x, z }
+  for (let ring = 1; ring <= 16; ring++) {
+    const steps = ring * 8
+    for (let i = 0; i < steps; i++) {
+      const angle = (i * Math.PI * 2) / steps
+      const px = x + Math.cos(angle) * ring * 1.55
+      const pz = z + Math.sin(angle) * ring * 1.55
+      if (free(px, pz)) return { x: px, z: pz }
+    }
+  }
+  return spawn
+}
+
+export class Room {
+  readonly peers = new Map<string, Peer>()
+  readonly store: Store
+
+  constructor(private ctx: DurableObjectState) {
+    this.store = new Store(ctx.storage.sql)
+    // Hibernation can reset the JS instance without closing the sockets.
+    for (const socket of ctx.getWebSockets()) {
+      if (socket.readyState !== WebSocket.OPEN) continue
+      const state: Attachment | null = socket.deserializeAttachment()
+      if (!state) continue
+      this.peers.set(state.player.id, { ...state, socket, window: 0, received: 0, posts: 0 })
+    }
+  }
+
+  private broadcast(event: ServerEvent, skip?: WebSocket) {
+    for (const { socket } of this.peers.values()) if (socket !== skip) send(socket, event)
+  }
+
+  connect(user: Profile, token: string, expires: number) {
+    const { 0: client, 1: socket } = new WebSocketPair()
+    const old = this.peers.get(user.id)
+    if (old) {
+      Object.assign(user, old.player)
+      this.revoke(user.id, 4002)
+    }
+    this.ctx.acceptWebSocket(socket, [user.id])
+    if (this.peers.size >= 50) {
+      send(socket, { type: 'error', message: 'オフィスが満員です。' })
+      send(socket, { type: 'disconnect', code: 4003 })
+      socket.close(4003, 'full')
+    } else {
+      const player = publicPlayer(user)
+      const position = placePlayer(
+        player,
+        [...this.peers.values()].map((p) => p.player),
+      )
+      Object.assign(player, position, { audio: false, video: false, share: false, speaking: false })
+      const peer = {
+        player,
+        token,
+        socket,
+        expires,
+        saved: Date.now(),
+        knocked: 0,
+        window: 0,
+        received: 0,
+        posts: 0,
+      }
+      this.peers.set(user.id, peer)
+      persist(peer)
+      const players = [...this.peers.values()].map((p) => p.player)
+      send(socket, { type: 'init', players, messages: this.store.history() })
+      this.broadcast({ type: 'join', player }, socket)
+    }
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  close(socket: WebSocket) {
+    const [id] = this.ctx.getTags(socket)
+    const peer = this.peers.get(id)
+    if (!peer || peer.socket !== socket) return
+    this.peers.delete(id)
+    this.store.checkpoint(peer.player)
+    this.broadcast({ type: 'leave', id })
+  }
+
+  revoke(id: string, code = 4001) {
+    const peer = this.peers.get(id)
+    if (!peer) return
+    this.close(peer.socket)
+    send(peer.socket, { type: 'disconnect', code })
+    peer.socket.close(code, code === 4001 ? 'revoked' : 'replaced')
+  }
+
+  updateProfile(user: Profile) {
+    const peer = this.peers.get(user.id)
+    if (!peer) return
+    peer.player = publicPlayer(user)
+    persist(peer)
+    this.broadcast({ type: 'join', player: peer.player })
+  }
+
+  private update(peer: Peer, input: Changes) {
+    const { player, socket } = peer
+    const patch = sanitizePatch(player, input)
+    if (!patch || Object.keys(patch).length === 0) return
+    if (
+      patch.share &&
+      [...this.peers.values()].some((other) => peer !== other && other.player.share)
+    ) {
+      patch.share = false
+      send(socket, { type: 'update', id: player.id, patch: { share: false } })
+      send(socket, { type: 'error', message: '別のメンバーが画面を共有しています。' })
+    }
+    Object.assign(player, patch)
+    if (patch.presence || patch.avatar || Date.now() - peer.saved >= 10_000) {
+      this.store.checkpoint(player)
+      peer.saved = Date.now()
+    }
+    persist(peer)
+    this.broadcast({ type: 'update', id: player.id, patch }, socket)
+  }
+
+  receive(socket: WebSocket, raw: string | ArrayBuffer) {
+    const [from] = this.ctx.getTags(socket)
+    const peer = this.peers.get(from)
+    if (!peer || peer.socket !== socket) return
+    const now = Date.now()
+    if (now >= peer.expires) return this.revoke(from)
+    if (typeof raw !== 'string' || raw.length > 32768) return
+    if (now - peer.window >= 1000) Object.assign(peer, { window: now, received: 0, posts: 0 })
+    if (++peer.received > 120) return
+    let event: ClientEvent
+    try {
+      event = JSON.parse(raw)
+    } catch {
+      return
+    }
+    const { player } = peer
+    switch (event?.type) {
+      case 'ping':
+        return send(socket, { type: 'pong' })
+      case 'update':
+        if (event.patch) this.update(peer, event.patch)
+        return
+      case 'chat': {
+        if (
+          typeof event.body !== 'string' ||
+          !event.body.trim() ||
+          event.body.length > 500 ||
+          ++peer.posts > 5
+        ) {
+          return send(socket, { type: 'error', message: 'メッセージを送信できませんでした。' })
+        }
+        const message = {
+          id: crypto.randomUUID(),
+          from,
+          name: player.name,
+          body: event.body.trim(),
+          time: now,
+        }
+        this.store.chat(message)
+        return this.broadcast({ type: 'chat', message })
+      }
+      case 'reaction':
+        if (reactions.includes(event.emoji) && ++peer.posts <= 5) {
+          this.broadcast({ type: 'reaction', from, emoji: event.emoji })
+        }
+        return
+      case 'knock':
+      case 'signal': {
+        const other = this.peers.get(event.to)
+        if (!other || other === peer || other.player.presence !== 'ok') return
+        if (event.type === 'knock') {
+          if (now - peer.knocked < 3000) return
+          peer.knocked = now
+          persist(peer)
+          return send(other.socket, { type: 'knock', from })
+        }
+        if (
+          player.presence === 'ok' &&
+          Math.hypot(player.x - other.player.x, player.z - other.player.z) <= 8.5
+        ) {
+          send(other.socket, { type: 'signal', from, data: event.data })
+        }
+      }
+    }
+  }
+}

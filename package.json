@@ -1,0 +1,30 @@
+{
+  "name": "pixel-office",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "CLOUDFLARE_CF_FETCH_ENABLED=false vp dev",
+    "build": "vp build",
+    "deploy": "cf deploy",
+    "check": "tsc -p tsconfig.json && tsc -p server/tsconfig.json",
+    "test": "bun test tests",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/noto-sans-jp": "^5.2.0",
+    "@fontsource/pixelify-sans": "^5.2.0",
+    "lucide": "^0.577.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@cloudflare/workers-types": "5.20261208.1",
+    "@playwright/test": "^1.57.0",
+    "@types/bun": "^1.3.0",
+    "@types/three": "0.187.0",
+    "cf": "1.1.0",
+    "typescript": "^6.0.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vite-plus": "1.10.0"
+  }
+}
