@@ -40,7 +40,7 @@ test('only the bootstrap address and explicitly invited verified identities can 
   expect(users.invite(member.email)).toBeUndefined()
   const person = users.google(member, owner.email)!
   expect(person.first).toBe(true)
-  expect(person).toMatchObject({ x: 0, z: 6.6 })
+  expect(person).toMatchObject({ x: 0, z: 8.6 })
   expect(canWalk(person.x, person.z)).toBe(true)
   expect(person.admin).toBe(false)
   expect(users.google({ ...member, sub: 'other-google-user' }, owner.email)).toBeUndefined()

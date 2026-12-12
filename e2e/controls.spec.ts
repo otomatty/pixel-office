@@ -35,3 +35,23 @@ test('リアクション・退出・機器の確認と再入室', async ({ page 
   await expect(page.locator('.nameplate.self .focus')).toBeVisible()
   expect(errors).toEqual([])
 })
+
+test('初期視点は俯角15度で、カメラ設定の変更後も視点をリセットできる', async ({ page }) => {
+  const textures = new Set<string>()
+  page.on('response', (response) => {
+    const path = new URL(response.url()).pathname
+    if (response.ok() && path.endsWith('.webp')) textures.add(path.split('/').pop()!)
+  })
+  await page.goto('/')
+  await expect(page.locator('.link-state.live')).toBeVisible()
+  expect([...textures].sort()).toEqual(['materials.webp', 'skyline.webp'])
+  const settings = async () => (await (await page.request.get('/api/session')).json()).user.settings
+  await expect.poll(settings).toMatchObject({ pitch: 15, distance: 27 })
+  await page.getByRole('button', { name: '設定', exact: true }).click()
+  await page.locator('input[name=pitch]').fill('35')
+  await page.locator('input[name=distance]').fill('48')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(settings).toMatchObject({ pitch: 35, distance: 48 })
+  await page.getByRole('button', { name: '視点をリセット' }).click()
+  await expect.poll(settings).toMatchObject({ pitch: 15, distance: 27 })
+})

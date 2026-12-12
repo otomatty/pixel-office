@@ -464,7 +464,7 @@ export class OfficeView {
     const dest = this.waypoints[0]
     const prevX = p.x,
       prevZ = p.z
-    const speed = dt * 3.6
+    const speed = dt * 4.4
     if (dest) {
       const d = Math.hypot(dest.x - p.x, dest.z - p.z)
       const t = d <= speed ? 1 : speed / d

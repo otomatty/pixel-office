@@ -1,4 +1,4 @@
-import { canWalk, spawn } from '../src/layout'
+import { canWalk, entrance, spawn } from '../src/layout'
 import { defaultAvatar, defaultSettings } from '../src/types'
 import type { Chat, Member, Player, Profile } from '../src/types'
 
@@ -102,8 +102,7 @@ export class Store {
       user ? this.accept(user.id, sub, name) : this.create(email, name, true, sub),
     )
     // New Google members enter through the south door. Demo sessions showcase the central aisle.
-    created.x = 0
-    created.z = 6.6
+    Object.assign(created, entrance)
     this.save(created)
     return created
   }

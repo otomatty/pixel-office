@@ -1,0 +1,70 @@
+import { expect, test } from 'bun:test'
+import { canWalk, coworkers, entrance, halfDepth, halfWidth, islands, spawn } from '../src/layout'
+
+test('32 × 20 m のフロアに収まり、入口と初期位置に立てる', () => {
+  expect([halfWidth * 2, halfDepth * 2]).toEqual([32, 20])
+  expect(entrance).toEqual({ x: 0, z: 8.6 })
+  for (const { x, z } of [spawn, entrance, ...coworkers]) {
+    expect(canWalk(x, z)).toBe(true)
+  }
+  for (const sign of [-1, 1]) {
+    expect(canWalk(sign * halfWidth, 0)).toBe(false)
+    expect(canWalk(0, sign * halfDepth)).toBe(false)
+    expect(canWalk(sign * (halfWidth + 1), 0)).toBe(false)
+    expect(canWalk(0, sign * (halfDepth + 1))).toBe(false)
+  }
+})
+
+test('執務机の両側に合計20席あり、机は通り抜けられない', () => {
+  expect(islands.reduce((sum, desk) => sum + 2 * desk.seatsPerSide, 0)).toBe(20)
+  for (const { x, z, width } of islands) {
+    for (const offset of [-width / 3, 0, width / 3]) {
+      expect(canWalk(x + offset, z)).toBe(false)
+    }
+  }
+})
+
+test('初期位置から全方向の外周、入口、ラウンジとカフェ、広い空き地へ歩ける', () => {
+  // Use the same 25 cm grid as click-to-walk. No diagonal shortcuts through furniture.
+  const scale = 4
+  const width = 2 * halfWidth * scale + 1
+  const height = 2 * halfDepth * scale + 1
+  const at = (x: number, z: number) =>
+    Math.round((z + halfDepth) * scale) * width + Math.round((x + halfWidth) * scale)
+  const cells = Array.from({ length: width * height }, (_, i) => ({
+    x: (i % width) / scale - halfWidth,
+    z: Math.floor(i / width) / scale - halfDepth,
+  }))
+  const free = cells.map(({ x, z }) => canWalk(x, z))
+  const start = at(spawn.x, spawn.z)
+  expect(free[start]).toBe(true)
+  const reached = new Set([start])
+  for (const i of reached) {
+    for (const neighbor of [i - 1, i + 1, i - width, i + width]) {
+      if (free[neighbor]) reached.add(neighbor)
+    }
+  }
+  expect(reached.has(at(entrance.x, entrance.z))).toBe(true)
+  const floor = Array.from(reached, (i) => cells[i])
+  for (const sign of [-1, 1]) {
+    expect(floor.some(({ x }) => sign * x >= halfWidth - 1)).toBe(true)
+    expect(floor.some(({ z }) => sign * z >= halfDepth - 1)).toBe(true)
+    expect(floor.some(({ x, z }) => sign * x >= halfWidth - 5 && Math.abs(z) <= 3)).toBe(true)
+  }
+
+  // Ignore tiny gaps between props. Any unobstructed 2 m square must be connected.
+  for (let i = 0; i < cells.length; i++) {
+    if (!free[i] || reached.has(i)) continue
+    const { x, z } = cells[i]
+    let open = true
+    for (let dz = -scale; dz <= scale && open; dz++) {
+      for (let dx = -scale; dx <= scale; dx++) {
+        if (!free[i + dz * width + dx]) {
+          open = false
+          break
+        }
+      }
+    }
+    expect(open, `Isolated floor at (${x}, ${z})`).toBe(false)
+  }
+})

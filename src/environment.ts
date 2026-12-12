@@ -1,6 +1,7 @@
 import { drawSky, generator, paint } from './sky'
 import * as THREE from 'three'
-import { halfDepth, halfWidth, islands, plants } from './layout'
+import { boards, wall, rugs, windowView } from './surfaces'
+import { entrance, halfDepth, halfWidth, islands, plants } from './layout'
 
 const W = 2 * halfWidth,
   D = 2 * halfDepth
@@ -12,6 +13,7 @@ const white = '#fff4df',
   silk = '#fffdf2',
   mint = '#68c9a3'
 const accents = ['#f98462', '#6fadd9', '#ffd367', mint, '#ae90cd', '#427b9c']
+const shadowSpan = W + 8
 const eye = new THREE.Vector3()
 const hero = new THREE.Vector3()
 
@@ -39,15 +41,19 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
       shader.fragmentShader.replace(
         '#include <clipping_planes_fragment>',
         `
-        if (worldPos.z < -7.1 && officeEye.z < hero.z-1. && worldPos.y > 1.5 && worldPos.z < hero.z) discard;
+        if (worldPos.z < -${halfDepth - 0.9} && officeEye.z < hero.z-1. && worldPos.y > 1.5 && worldPos.z < hero.z) discard;
         vec3 axis = normalize(officeEye-hero);
         vec3 delta = worldPos-hero;
         float ahead = dot(delta,axis);
-        if (worldPos.y > .08 && ahead > .18 && dot(delta.xz,axis.xz) > .08) {
-          float radius = length(delta-axis*ahead);
-          float threshold = smoothstep(.88,1.7,radius);
+        if (worldPos.y > .08 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
+          // A narrow vertical aperture keeps the silhouette clear at 15°
+          // without erasing the tops of desks just below the player's feet.
+          vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
+          vec2 local = vec2(dot(delta,across),dot(delta,cross(across,axis)));
+          float radius = length(local / vec2(.66,.96));
+          float threshold = smoothstep(1.,1.4,radius);
           float pattern = fract(.25 * (floor(gl_FragCoord.x) + 2.*floor(gl_FragCoord.y)));
-          if (pattern >= threshold || (worldPos.y>1.5 && radius<2.15)) discard;
+          if (pattern >= threshold) discard;
         }
       `,
       )
@@ -55,7 +61,7 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `
-      vec2 uvShadow = (worldPos.xz + vec2(-.48,.72)*worldPos.y + 16.) / 32.;
+      vec2 uvShadow = (worldPos.xz + vec2(-.48,.72)*worldPos.y + ${shadowSpan / 2}.) / ${shadowSpan}.;
       float shade = 0.;
       for(int i = 0; i<4; i++) {
         vec2 shift = vec2(i%2,i/2)-.5;
@@ -73,14 +79,14 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
 // The world is static, so rasterize its sun-facing height map only once.
 // Project each cuboid onto the ground along the light direction.
 function daylight() {
-  const size = 1536,
-    scale = size / 32
+  const size = 1920,
+    scale = size / shadowSpan
   const heights = new Uint8Array(size * size)
   const shadow = new THREE.DataTexture(heights, size, size, THREE.RedFormat)
   shadow.needsUpdate = true
   function cast(x: number, y: number, z: number, w: number, h: number, d: number) {
-    const u = (x - w / 2 + 16) * scale,
-      v = (z + d / 2 + 16) * scale
+    const u = (x - w / 2 + shadowSpan / 2) * scale,
+      v = (z + d / 2 + shadowSpan / 2) * scale
     const top = (y + h / 2) * scale,
       base = (y - h / 2) * scale
     const left = Math.floor(u - 0.48 * top),
@@ -110,31 +116,17 @@ function texture(ctx: CanvasRenderingContext2D) {
 }
 
 function floorPlan() {
-  const rand = generator()
   const px = 64
   const ctx = paint(W * px, D * px)
-  ctx.fillStyle = '#ae7244'
-  ctx.fillRect(0, 0, W * px, D * px)
-  for (let y = 0; y < D * px; y += 24) {
-    for (let x = -Math.floor(rand() * 118); x < W * px; x += 128) {
-      ctx.fillStyle = ['#eeb676', '#edb777', '#e8ad70', '#f2bd7d', '#ecb071'][
-        Math.floor(rand() * 5)
-      ]
-      ctx.fillRect(x, y, 127, 23)
-      ctx.fillStyle = '#ffe8a580'
-      ctx.fillRect(x, y, 127, 2)
-      for (let i = 0; i < 9; i++) {
-        ctx.fillStyle = rand() > 0.5 ? '#fff2bd46' : '#9d492323'
-        ctx.fillRect(
-          x + Math.floor(rand() * 100),
-          y + 3 + Math.floor(rand() * 18),
-          Math.floor(rand() * 26),
-          1 + Math.floor(rand() * 2),
-        )
-      }
-    }
+  // Stagger the board seams between rows of tiles.
+  ctx.fillStyle = '#ffdaac'
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+  ctx.globalAlpha = 0.63
+  for (let y = 0; y < ctx.canvas.height; y += boards.height) {
+    const start = (y / boards.height) % 2 ? -boards.width / 2 : 0
+    for (let x = start; x < ctx.canvas.width; x += boards.width) ctx.drawImage(boards, x, y)
   }
-
+  ctx.globalAlpha = 1
   ctx.setTransform(px, 0, 0, px, halfWidth * px, halfDepth * px)
   // Brass plugs mark four-metre grid intersections in the boards.
   for (let x = -halfWidth + 4; x < halfWidth; x += 4)
@@ -144,27 +136,40 @@ function floorPlan() {
       ctx.fillStyle = '#ffe49a'
       ctx.fillRect(x - 0.046, z - 0.046, 0.092, 0.092)
     }
-  // Dappled daylight from the six big windows.
+  // Project the four window bays across the boards.
   ctx.save()
-  ctx.transform(1, 0, -0.49, 1, -3.92, 0)
-  const sun = ctx.createLinearGradient(0, -8, 0, 6)
-  sun.addColorStop(0, '#fffde1a8')
+  ctx.transform(1, 0, -0.49, 1, -0.49 * halfDepth, 0)
+  const sun = ctx.createLinearGradient(0, -halfDepth, 0, 7)
+  sun.addColorStop(0, '#fffde1c8')
   sun.addColorStop(1, '#ffea8606')
   ctx.fillStyle = sun
   for (const side of [-1, 1])
-    for (let i = 0; i < 3; i++) {
-      const x = side * (3.1 + 1.77 * i)
+    for (let i = 0; i < 5; i++) {
+      const x = side * (i < 3 ? 3.1 + 1.77 * i : 12.6 + 1.77 * (i - 3))
       for (const offset of [-0.83, 0.025]) {
-        ctx.fillRect(x + offset, -7.9, 0.8, 3.85)
-        ctx.fillRect(x + offset, -3.9, 0.8, 6.5)
+        ctx.fillRect(x + offset, -9.9, 0.8, 4.85)
+        ctx.fillRect(x + offset, -4.9, 0.8, 8.5)
       }
     }
   ctx.restore()
-  function mat(x: number, z: number, w: number, d: number, c: string, edge: string) {
+  function mat(
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    c: string,
+    edge: string,
+    pattern?: keyof typeof rugs,
+  ) {
     ctx.fillStyle = '#88432750'
     ctx.fillRect(x - w / 2 + 0.05, z - d / 2 + 0.04, w, d)
     ctx.fillStyle = c
     ctx.fillRect(x - w / 2, z - d / 2, w, d)
+    if (pattern) {
+      ctx.globalAlpha = 0.8
+      ctx.drawImage(rugs[pattern], x - w / 2 + 0.11, z - d / 2 + 0.11, w - 0.22, d - 0.22)
+      ctx.globalAlpha = 1
+    }
     ctx.strokeStyle = edge
     ctx.lineWidth = 0.04
     ctx.strokeRect(x - w / 2 + 0.1, z - d / 2 + 0.1, w - 0.2, d - 0.2)
@@ -175,13 +180,15 @@ function floorPlan() {
       }
     }
   }
-  mat(-9.66, 0.34, 4.06, 4.34, '#3e9195', '#d0efc3')
-  mat(9.46, 4.5, 3.98, 4.04, '#e37550', '#ffe2a0')
-  mat(0, 6.75, 3.33, 1.52, '#326d71', '#b4f1d0')
+  mat(-9.66, 0.34, 4.06, 4.34, '#3e9195', '#d0efc3', 'teal')
+  mat(-13.52, -7.36, 3.4, 2.6, '#d07443', '#ffd49c', 'rust')
+  mat(12.2, 5.6, 5.28, 4.5, '#356873', '#fcefc2', 'teal')
+  mat(9.46, 1.5, 3.98, 4.04, '#e37550', '#ffe2a0', 'rust')
+  mat(0, entrance.z, 3.33, 1.52, '#326d71', '#b4f1d0')
   ctx.font = 'bold .56px monospace'
   ctx.textAlign = 'center'
   ctx.fillStyle = white
-  ctx.fillText('WELCOME', 0, 6.96)
+  ctx.fillText('WELCOME', 0, entrance.z + 0.21)
 
   function shadow(x: number, z: number, w: number, d: number) {
     ctx.save()
@@ -202,12 +209,18 @@ function floorPlan() {
   shadow(-10.85, 0.2, 1.35, 3.65)
   shadow(-9, 0.2, 1.05, 2)
   shadow(-9.7, 3.85, 3.4, 1.4)
-  shadow(10.9, -1.65, 1.7, 5.05)
-  shadow(9.45, 4.5, 1.65, 1.4)
-  for (const side of [-1, 1]) shadow(9.45, 4.5 + side * 1.119, 0.57, 0.57)
-  shadow(0, -8, 24, 1.2)
-  shadow(-12, 0, 0.7, 16)
-  shadow(12, 0, 0.7, 16)
+  shadow(13.85, -1.65, 1.7, 5.05)
+  shadow(9.45, 1.5, 1.65, 1.4)
+  for (const side of [-1, 1]) shadow(9.45, 1.5 + side * 1.119, 0.57, 0.57)
+  shadow(12.2, 5.6, 4, 1.65)
+  shadow(-13.5, -7, 2.1, 0.8)
+  shadow(-9.7, -5.6, 3.55, 1.42)
+  shadow(-13.6, 0.1, 0.85, 6.5)
+  shadow(0, -halfDepth, W, 1.2)
+  for (const side of [-1, 1]) {
+    shadow(side * halfWidth, 0, 0.7, D)
+    shadow(side * 13.5, -8.85, 3.5, 1.08)
+  }
   return texture(ctx)
 }
 
@@ -217,47 +230,6 @@ function sky() {
   map.colorSpace = THREE.SRGBColorSpace
   map.magFilter = THREE.NearestFilter
   return map
-}
-
-function skyline() {
-  const rand = generator()
-  const ctx = paint(144, 76)
-  const grad = ctx.createLinearGradient(0, 0, 0, 70)
-  grad.addColorStop(0, '#6bc7ff')
-  grad.addColorStop(0.65, '#c5f3ff')
-  ctx.fillStyle = grad
-  ctx.fillRect(0, 0, 144, 76)
-  for (let i = 0; i < 10; i++) {
-    const x = Math.floor(rand() * 145),
-      y = Math.floor(rand() * 34)
-    ctx.fillStyle = '#ffffffcf'
-    ctx.fillRect(x, y, 23, 4)
-    ctx.fillRect(x + 6, y - 3, 13, 4)
-    ctx.fillRect(x + 9, y - 5, 7, 2)
-  }
-  for (let row = 0; row < 2; row++) {
-    for (let x = -5; x < 144; x += 15) {
-      const y = Math.floor(24 + rand() * 25) + row * 15
-      ctx.fillStyle = row ? '#75b1d1' : '#9ad6ea'
-      ctx.fillRect(x, y, 14, 72 - y)
-      ctx.fillRect(x + 2, y - 3, 6, 3)
-      ctx.fillStyle = '#d4f2f7'
-      for (let a = x + 2; a < x + 13; a += 4)
-        for (let b = y + 2; b < 70; b += 5) ctx.fillRect(a, b, 2, 3)
-    }
-  }
-  for (let i = 0; i < 45; i++) {
-    const x = Math.floor(rand() * 152) - 8,
-      y = 55 + Math.floor(rand() * 16)
-    ctx.fillStyle = ['#75b6a2', '#94d5a8', '#b3e098'][i % 3]
-    ctx.fillRect(x, y, 12, 16)
-    ctx.fillRect(x + 3, y - 3, 6, 3)
-  }
-  for (let x = 0; x < 144; x += 37) {
-    ctx.fillStyle = '#ffffff47'
-    for (let i = 0; i < 76; i++) ctx.fillRect(x + Math.floor((72 - i) / 3), i, 3, 1)
-  }
-  return cutaway(texture(ctx))
 }
 
 // All opaque cuboids are baked into one vertex-coloured mesh. The palette
@@ -402,59 +374,86 @@ export function buildOffice(scene: THREE.Scene) {
   box(0, -0.23, 0, W + 0.3, 0.45, D + 0.25, walnut)
   box(0, -0.085, 0, W + 0.38, 0.14, D + 0.34, oak)
   castShadows = false
-  box(0, 2.06, -8.11, W + 0.3, 4.12, 0.24, '#ffe8b4')
-  box(0, 0.32, -7.95, W, 0.64, 0.16, wood)
-  box(0, 4.12, -8, W + 0.4, 0.2, 0.4, walnut)
-  for (const s of [-1, 1]) {
-    box(s * 12.1, 0.48, 0, 0.24, 0.96, 16, '#ffe6b2')
-    box(s * 12.1, 1, 0, 0.32, 0.12, 16, oak)
-    const x = s * 4.87
-    const window = new THREE.Mesh(new THREE.PlaneGeometry(5.65, 3.02), skyline())
-    window.position.set(x, 2.23, -7.97)
+  box(0, 2.06, -halfDepth - 0.12, W + 0.3, 4.12, 0.24, '#ffe8b4')
+  const brick = new THREE.CanvasTexture(wall)
+  brick.colorSpace = THREE.SRGBColorSpace
+  brick.wrapS = THREE.RepeatWrapping
+  brick.repeat.x = W / 4
+  const masonry = new THREE.Mesh(
+    new THREE.PlaneGeometry(W, 4),
+    cutaway(new THREE.MeshBasicMaterial({ map: brick })),
+  )
+  masonry.position.set(0, 2, -halfDepth + 0.01)
+  scene.add(masonry)
+  box(0, 0.32, -halfDepth + 0.05, W, 0.64, 0.16, wood)
+  box(0, 4.12, -halfDepth, W + 0.4, 0.2, 0.4, walnut)
+  function bay(x: number, side: number, wing: boolean) {
+    const panes = wing ? 4 : 6
+    const width = panes * 0.94
+    const window = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, 3.02),
+      cutaway(texture(windowView(side, wing))),
+    )
+    window.position.set(x, 2.23, -halfDepth + 0.03)
     scene.add(window)
-    box(x, 0.71, -7.8, 5.97, 0.18, 0.53, oak)
-    box(x, 3.79, -7.8, 5.97, 0.18, 0.48, white)
-    box(x, 2.81, -7.9, 5.68, 0.08, 0.12, silk)
-    for (let i = -3; i <= 3; i++) {
-      const thick = i % 2 ? 0.13 : 0.07
-      box(x + i * 0.94, 2.24, -7.85, thick, 3.02, 0.18, white)
+    box(x, 0.71, -halfDepth + 0.2, width + 0.33, 0.18, 0.53, oak)
+    box(x, 3.79, -halfDepth + 0.2, width + 0.33, 0.18, 0.48, white)
+    box(x, 2.81, -halfDepth + 0.1, width + 0.04, 0.08, 0.12, silk)
+    for (let i = 0; i <= panes; i++) {
+      box(
+        x + (i - panes / 2) * 0.94,
+        2.24,
+        -halfDepth + 0.15,
+        i % 2 ? 0.07 : 0.13,
+        3.02,
+        0.18,
+        white,
+      )
     }
-    for (const u of [1.93, 7.84, 11.72]) box(s * u, 2, -7.8, 0.21, 4, 0.48, walnut)
-    print(s * 9.74 + s * 0.285, -7.918, s === 1)
-    ivy(s * 7.49 - 0.198, 3.9, -7.517)
-    ivy(s * 2.289 - 0.198, 3.9, -7.517)
+  }
+  for (const s of [-1, 1]) {
+    box(s * (halfWidth + 0.1), 0.48, 0, 0.24, 0.96, D, '#ffe6b2')
+    box(s * (halfWidth + 0.1), 1, 0, 0.32, 0.12, D, oak)
+    const x = s * 4.87
+    bay(x, s, false)
+    bay(s * 13.6, s, true)
+    for (const u of [1.93, 7.84, 11.59, 15.62])
+      box(s * u, 2, -halfDepth + 0.2, 0.21, 4, 0.48, walnut)
+    print(s * 9.74 + s * 0.285, -9.918, s === 1)
+    ivy(s * 7.49 - 0.198, 3.9, -9.517)
+    ivy(s * 2.289 - 0.198, 3.9, -9.517)
     castShadows = true
-    shelves(s * 9.79, -7.71)
+    shelves(s * 9.79, -9.71)
     castShadows = false
-    pot(x + 0.4, 0.8, -7.77, 0.44)
-    pot(x + 0.86, 0.8, -7.77, 0.32, wood)
+    pot(x + 0.4, 0.8, -9.77, 0.44)
+    pot(x + 0.86, 0.8, -9.77, 0.32, wood)
   }
   // Central noticeboard with postcards and a wall clock.
-  box(0, 1.95, -7.89, 2.78, 1.52, 0.26, walnut)
-  box(0, 1.95, -7.74, 2.6, 1.35, 0.045, '#de9961')
+  box(0, 1.95, -9.89, 2.78, 1.52, 0.26, walnut)
+  box(0, 1.95, -9.74, 2.6, 1.35, 0.045, '#de9961')
   for (let i = 0; i < 7; i++) {
     const x = -1.01 + (i % 4) * 0.62 + rand() * 0.12
     const y = 2.24 - Math.floor(i / 4) * 0.55 + rand() * 0.07
-    box(x, y, -7.7, 0.35, 0.46, 0.02, i % 2 ? white : pick())
-    box(x, y + 0.17, -7.68, 0.05, 0.05, 0.04, '#cf5230')
-    for (let j = 0; j < 3; j++) box(x, y - 0.09 * j, -7.675, 0.21, 0.025, 0.01, '#a3826b')
+    box(x, y, -9.7, 0.35, 0.46, 0.02, i % 2 ? white : pick())
+    box(x, y + 0.17, -9.68, 0.05, 0.05, 0.04, '#cf5230')
+    for (let j = 0; j < 3; j++) box(x, y - 0.09 * j, -9.675, 0.21, 0.025, 0.01, '#a3826b')
   }
   for (let i = -4; i <= 4; i++) {
     const w = i === 0 ? 0.98 : Math.sqrt(1 - i * i * 0.05)
-    box(0, 3.34 + i * 0.1, -7.77, w, 0.1, 0.2, ink)
-    if (Math.abs(i) < 4) box(0, 3.34 + i * 0.1, -7.66, w - 0.2, 0.1, 0.035, white)
+    box(0, 3.34 + i * 0.1, -9.77, w, 0.1, 0.2, ink)
+    if (Math.abs(i) < 4) box(0, 3.34 + i * 0.1, -9.66, w - 0.2, 0.1, 0.035, white)
   }
-  box(0, 3.48, -7.61, 0.045, 0.3, 0.04, ink)
-  box(0.1, 3.34, -7.61, 0.24, 0.05, 0.04, ink)
+  box(0, 3.48, -9.61, 0.045, 0.3, 0.04, ink)
+  box(0.1, 3.34, -9.61, 0.24, 0.05, 0.04, ink)
   castShadows = true
-  box(0, 0.44, -7.52, 3, 0.88, 0.74, wood)
-  box(0, 0.88, -7.52, 3.1, 0.12, 0.88, oak)
+  box(0, 0.44, -9.52, 3, 0.88, 0.74, wood)
+  box(0, 0.88, -9.52, 3.1, 0.12, 0.88, oak)
   for (const i of [-1, 0, 1]) {
-    box(i, 0.47, -7.12, 0.95, 0.6, 0.08, white)
-    box(i, 0.67, -7.04, 0.21, 0.045, 0.07, walnut)
+    box(i, 0.47, -9.12, 0.95, 0.6, 0.08, white)
+    box(i, 0.67, -9.04, 0.21, 0.045, 0.07, walnut)
   }
-  books(-1.2, 0.94, -7.46, 5)
-  pot(1, 0.94, -7.42, 0.53)
+  books(-1.2, 0.94, -9.46, 5)
+  pot(1, 0.94, -9.42, 0.53)
   for (const [x, z] of plants) pot(x, 0, z, 1 + rand() * 0.22, rand() > 0.5 ? white : '#e27b4f')
 
   function chair(x: number, z: number, side: number, c: string) {
@@ -593,42 +592,136 @@ export function buildOffice(scene: THREE.Scene) {
   mug(-8.9, 0.63, 0.978, mint)
   pot(-9, 0.64, -0.395, 0.38)
 
+  // Quiet reading nook and a low planted divider along the west aisle.
+  sofa(-9.7, -5.6, true, '#ef8b58', '#cf6152')
+  box(-13.6, 0.34, 0.1, 0.85, 0.68, 6.5, walnut)
+  box(-13.6, 0.68, 0.1, 0.89, 0.09, 6.54, oak)
+  for (let i = -3; i <= 3; i++)
+    pot(-13.6, 0.72, 0.1 + i * 0.9, i % 2 ? 0.56 : 0.86, i % 2 ? white : '#d98253')
+  box(-10.2, 0.41, 7.9, 3.6, 0.82, 0.75, wood)
+  box(-10.2, 0.85, 7.9, 3.7, 0.1, 0.78, oak)
+  pot(-11.45, 0.91, 7.9, 0.76)
+  books(-10.7, 0.91, 7.9, 7)
+  pot(-9, 0.91, 7.9, 0.56)
   // Coffee counter, espresso machine and two stools.
-  box(11.17, 0.51, -1.65, 1.45, 1.01, 5.06, '#9b6645')
-  for (let i = 0; i < 25; i++) box(10.43, 0.5, -4 + i * 0.2, 0.14, 0.94, 0.099, wood)
-  box(11.14, 1.04, -1.65, 1.64, 0.14, 5.19, white)
-  box(11.26, 1.65, -2.91, 0.97, 1.08, 1.49, ink)
-  box(10.81, 1.25, -2.91, 0.66, 0.14, 1.29, '#7584a8')
-  box(10.87, 2.06, -2.91, 0.87, 0.31, 1.44, '#c9d6dd')
+  box(13.87, 0.51, -1.65, 1.45, 1.01, 5.06, '#9b6645')
+  for (let i = 0; i < 25; i++) box(13.13, 0.5, -4 + i * 0.2, 0.14, 0.94, 0.099, wood)
+  box(13.84, 1.04, -1.65, 1.64, 0.14, 5.19, white)
+  box(13.96, 1.65, -2.91, 0.97, 1.08, 1.49, ink)
+  box(13.51, 1.25, -2.91, 0.66, 0.14, 1.29, '#7584a8')
+  box(13.57, 2.06, -2.91, 0.87, 0.31, 1.44, '#c9d6dd')
   for (const i of [-1, 1]) {
-    box(10.69, 1.83, -2.91 + i * 0.35, 0.21, 0.19, 0.24, ink)
-    mug(10.635, 1.33, -2.91 + i * 0.35, white)
-    box(10.396, 2.1, -2.91 + i * 0.35, 0.063, 0.098, 0.14, i === 1 ? mint : '#ff6456')
-    box(11.13, 1.45, -1.38 + i * 0.24, 0.32, 0.66, 0.35, walnut)
-    box(11.13, 1.8, -1.38 + i * 0.24, 0.36, 0.1, 0.39, oak)
-    box(10.96, 1.45, -1.38 + i * 0.24, 0.02, 0.23, 0.23, white)
+    box(13.39, 1.83, -2.91 + i * 0.35, 0.21, 0.19, 0.24, ink)
+    mug(13.335, 1.33, -2.91 + i * 0.35, white)
+    box(13.096, 2.1, -2.91 + i * 0.35, 0.063, 0.098, 0.14, i === 1 ? mint : '#ff6456')
+    box(13.83, 1.45, -1.38 + i * 0.24, 0.32, 0.66, 0.35, walnut)
+    box(13.83, 1.8, -1.38 + i * 0.24, 0.36, 0.1, 0.39, oak)
+    box(13.66, 1.45, -1.38 + i * 0.24, 0.02, 0.23, 0.23, white)
   }
-  pot(11.2, 1.12, 0.34, 0.65)
-  mug(10.65, 1.11, -0.36, '#ffc948')
+  pot(13.9, 1.12, 0.34, 0.65)
+  mug(13.35, 1.11, -0.36, '#ffc948')
   for (const z of [-1.35, 0.02]) {
-    box(10.02, 0.32, z, 0.45, 0.64, 0.45, walnut)
-    box(10.02, 0.67, z, 0.68, 0.15, 0.68, '#ffb44e')
+    box(12.72, 0.32, z, 0.45, 0.64, 0.45, walnut)
+    box(12.72, 0.67, z, 0.68, 0.15, 0.68, '#ffb44e')
   }
-  box(9.45, 0.46, 4.5, 0.3, 0.86, 0.3, walnut)
-  box(9.45, 0.889, 4.5, 1.89, 0.13, 1.54, oak)
+  box(9.45, 0.46, 1.5, 0.3, 0.86, 0.3, walnut)
+  box(9.45, 0.889, 1.5, 1.89, 0.13, 1.54, oak)
   for (const side of [-1, 1]) {
-    chair(9.45, 4.5 + side * 1.119, side, '#55b6a4')
-    mug(9.08, 0.952, 4.5 + side * 0.438, pick())
+    chair(9.45, 1.5 + side * 1.119, side, '#55b6a4')
+    mug(9.08, 0.952, 1.5 + side * 0.438, pick())
   }
-  pot(9.69, 0.954, 4.49, 0.414)
+  pot(9.69, 0.954, 1.49, 0.414)
+
+  // Meeting table. Opposite pairs have their own laptop, notes and cup.
+  const tableX = 12.2,
+    tableZ = 5.6
+  box(tableX, 0.81, tableZ, 4, 0.14, 1.65, oak)
+  box(tableX, 0.71, tableZ, 3.86, 0.07, 1.48, walnut)
+  for (const side of [-1, 1]) {
+    const leg = tableX + side * 1.65
+    box(leg, 0.36, tableZ, 0.16, 0.72, 1.29, white)
+    box(leg, 0.045, tableZ, 0.24, 0.09, 1.38, ink)
+    for (let i = -1; i <= 1; i++)
+      chair(tableX + i * 1.29, tableZ + side * 1.16, side, i === 0 ? '#57c8b9' : '#339798')
+
+    const laptop = tableX - side * 1.29
+    const hinge = tableZ + side * 0.22
+    box(laptop, 0.905, hinge + side * 0.25, 0.72, 0.05, 0.5, '#bacad8')
+    box(laptop, 1.144, hinge, 0.72, 0.45, 0.047, ink)
+    box(laptop, 1.15, hinge + side * 0.025, 0.64, 0.367, 0.015, '#68bced')
+    for (let i = 0; i < 3; i++) {
+      box(laptop, 0.936, hinge + side * (0.11 + i * 0.072), 0.59, 0.013, 0.055, ink)
+      box(
+        laptop - side * 0.06,
+        1.22 - i * 0.075,
+        hinge + side * 0.04,
+        0.4 - i * 0.07,
+        0.035,
+        0.019,
+        silk,
+      )
+    }
+    box(laptop, 0.936, hinge + side * 0.39, 0.215, 0.012, 0.134, '#8097ad')
+    mug(laptop + side * 0.58, 0.88, hinge + side * 0.31, side > 0 ? '#f97852' : mint)
+    const pad = tableX + side * 1.29
+    box(pad, 0.909, hinge + side * 0.27, 0.42, 0.058, 0.54, side > 0 ? '#4f99cf' : '#ef7757')
+    box(pad, 0.948, hinge + side * 0.27, 0.38, 0.025, 0.5, silk)
+    box(pad + side * 0.077, 0.975, hinge + side * 0.27, 0.035, 0.033, 0.365, ink)
+    mug(tableX + side * 0.35, 0.88, hinge + side * 0.34, '#ffc15d')
+  }
+  pot(tableX, 0.88, tableZ, 0.33)
+
+  // Two window seats with book cubbies, striped pillows and an end lamp.
+  for (const side of [-1, 1]) {
+    const x = side * 13.5
+    const fabric = side < 0 ? '#4eb4a2' : '#659fd4'
+    box(x, 0.25, -8.89, 3.5, 0.5, 1, wood)
+    box(x, 0.515, -8.85, 3.5, 0.09, 1.08, oak)
+    for (let i = -1; i <= 1; i++) {
+      const u = x + i * 0.97 - side * 0.23
+      box(u, 0.264, -8.384, 0.88, 0.358, 0.018, walnut)
+      for (let j = 0; j < 5; j++) {
+        const h = 0.235 + ((j + i + 1) % 3) * 0.04
+        box(u - 0.327 + j * 0.157, 0.087 + h / 2, -8.357, 0.14, h, 0.048, pick())
+      }
+      box(u, 0.661, -8.84, 0.95, 0.202, 1.01, fabric)
+      box(u, 0.696, -8.333, 0.89, 0.029, 0.016, '#b1ede2')
+      box(u, 0.992, -9.236, 0.94, 0.49, 0.232, fabric)
+      if (i !== 0) {
+        box(u, 1.018, -8.935, 0.51, 0.512, 0.29, white)
+        for (const stripe of [-1, 0, 1])
+          box(u, 1.02 + stripe * 0.128, -8.782, 0.49, 0.069, 0.023, i > 0 ? '#ff996b' : '#ffc14b')
+      }
+    }
+    const lamp = x + side * 1.49
+    box(lamp, 0.596, -8.93, 0.31, 0.072, 0.31, walnut)
+    box(lamp, 0.854, -8.93, 0.055, 0.459, 0.055, ink)
+    box(lamp, 1.051, -8.93, 0.437, 0.15, 0.437, '#ffe190')
+    box(lamp, 1.194, -8.93, 0.359, 0.151, 0.359, '#fff0ac')
+  }
+  for (const side of [-1, 1]) box(-13.5 + side * 0.817, 0.238, -7, 0.115, 0.476, 0.625, walnut)
+  box(-13.5, 0.521, -7, 2.1, 0.106, 0.8, oak)
+  mug(-14.22, 0.574, -6.962, '#e77254')
+  pot(-12.84, 0.574, -7.06, 0.369)
+  for (const i of [-1, 0, 1]) {
+    const stem = -12.84 + i * 0.118
+    const bloom = 1.287 - Math.abs(i) * 0.096
+    box(stem, bloom - 0.116, -7.06, 0.037, 0.232, 0.037, '#3f9252')
+    box(stem, bloom, -7.06, 0.127, 0.105, 0.117, i === 0 ? '#ff7892' : '#fed565')
+  }
+  for (let i = 0; i < 3; i++) {
+    box(-13.6 + i * 0.035, 0.618 + i * 0.088, -7, 0.52, 0.088, 0.377, accents[i])
+    box(-13.6 + i * 0.035, 0.618 + i * 0.088, -6.81, 0.47, 0.048, 0.012, white)
+  }
+
   // Cut-away front wall and threshold.
   for (const side of [-1, 1]) {
-    box(side * 6.915, 0.3, 8, 10.18, 0.6, 0.22, wood)
-    box(side * 6.915, 0.62, 8, 10.18, 0.095, 0.28, oak)
-    box(side * 1.79, 0.615, 8, 0.3, 1.24, 0.33, walnut)
-    box(side * 1.79, 1.23, 8, 0.355, 0.1, 0.4, oak)
+    box((side * (halfWidth + 1.825)) / 2, 0.3, halfDepth, halfWidth - 1.825, 0.6, 0.22, wood)
+    box((side * (halfWidth + 1.825)) / 2, 0.62, halfDepth, halfWidth - 1.825, 0.095, 0.28, oak)
+    box(side * 1.79, 0.615, halfDepth, 0.3, 1.24, 0.33, walnut)
+    box(side * 1.79, 1.23, halfDepth, 0.355, 0.1, 0.4, oak)
   }
-  box(0, 0.021, 8, 3.39, 0.042, 0.34, white)
+  box(0, 0.021, halfDepth, 3.39, 0.042, 0.34, white)
 
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))

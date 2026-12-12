@@ -53,8 +53,8 @@ export type ServerEvent =
 export const defaultAvatar: Avatar = { base: 0, body: 0, hair: 0, face: 0, top: 0, bottom: 0 }
 export const defaultSettings: Settings = {
   yaw: 0,
-  pitch: 32,
-  distance: 36,
+  pitch: 15,
+  distance: 27,
   quality: 'auto',
   mic: '',
   camera: '',
