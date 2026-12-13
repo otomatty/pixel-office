@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { halfDepth, halfWidth, upperLevel } from './layout'
+import { halfDepth, halfWidth, sconces, upperLevel } from './layout'
 
 // Local civil time, with a fixed sunrise and sunset for the virtual office.
 // dx/dz describe the ground displacement of a shadow per metre of height.
@@ -114,7 +114,7 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
 
         // Leave warm pools of light over the desks and along the solid walls.
         vec2 desk = abs(worldPos.xz - vec2(0.,.55)) - vec2(4.4,4.75);
-        vec2 lamp = abs(worldPos.xz) - vec2(${halfWidth}.,5.65);
+        vec2 lamp = abs(worldPos.xz) - vec2(${halfWidth}.,${sconces.side});
         float pool = exp(-dot(desk,desk)*.085) + exp(-dot(lamp,lamp)*.075);
         ambient += (1.-day) * (pool + .17) * vec3(.69,.42,.12);
         vec3 direct = vec3(0.);
@@ -143,8 +143,13 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
         direct = sun * beam * mix(vec3(.53,.46,.30), vec3(.98,.42,.09),warmth);
         `
             : `
-        float sconce = length((abs(worldPos.zy) - vec2(5.65, ${upperLevel + 2.93}))*vec2(1.,.8));
-        if (abs(worldPos.x) > ${halfWidth - 0.55}) ambient += (1.-day)*vec3(1.45,.83,.25)*exp(-sconce*1.95);
+        float sideDistance = abs(abs(worldPos.z) - ${sconces.side});
+        vec2 entranceDistance = abs(abs(worldPos.x) - vec2(${sconces.entrance.join(',')}));
+        float offset = worldPos.z > ${halfDepth - 0.55} ? min(entranceDistance.x, entranceDistance.y) : sideDistance;
+        if (abs(worldPos.x) > ${halfWidth - 0.55} || worldPos.z > ${halfDepth - 0.55}) {
+          float d = length(vec2(offset, (worldPos.y - ${upperLevel + sconces.height}) * .8));
+          ambient += (1.-day)*vec3(1.45,.83,.25)*exp(-d*1.95);
+        }
         `
         }
         outgoingLight *= ambient * (1.-shade*mix(.14,.40,sun)) + direct*(1.-shade);

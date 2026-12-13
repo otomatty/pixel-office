@@ -88,3 +88,23 @@ test.describe('端末の現地時刻', () => {
     expect((await clock()).equals(before)).toBe(false)
   })
 })
+
+test('窓ガラスは奥の壁にだけ4面あり、入口と左右の壁にはない', async ({ page }) => {
+  await page.goto('/?ready')
+  const counts = await page.evaluate(async (url) => {
+    const { buildWalls } = await import(url)
+    // Count the glass meshes themselves, independent of the current camera cutaway.
+    const glass = {}
+    const noop = () => {}
+    const { facades } = buildWalls({ add: noop }, glass, { box: noop, flush: noop, pot: noop })
+    const result: Record<string, number> = {}
+    for (const { wall, group } of facades) {
+      result[wall.name] = 0
+      group.traverse((part: { material?: unknown }) => {
+        if (part.material === glass) result[wall.name]++
+      })
+    }
+    return result
+  }, '/src/walls.ts')
+  expect(counts).toEqual({ north: 4, south: 0, east: 0, west: 0 })
+})

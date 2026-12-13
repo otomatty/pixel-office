@@ -86,6 +86,9 @@ export function canWalk(x: number, z: number) {
   )
 }
 
+// Distances from each wall's centre and height above the upper floor.
+export const sconces = { side: 5.65, entrance: [4.87, 13.6], height: 2.93 } as const
+
 // Wall centres, with local +Z facing the room.
 export const walls = [
   { name: 'north', x: 0, z: -halfDepth, yaw: 0, width: halfWidth * 2 },
@@ -97,7 +100,7 @@ export const walls = [
 export type Wall = (typeof walls)[number]
 
 export function wallVisible(wall: Wall, eye: { x: number; z: number }) {
-  // Cull the whole assembly once the eye crosses the inside edge of its sill.
+  // Cull the whole assembly once the eye crosses the inside edge of its trim.
   return wall.x
     ? (wall.x - eye.x) * Math.sign(wall.x) > 0.46
     : (wall.z - eye.z) * Math.sign(wall.z) > 0.46

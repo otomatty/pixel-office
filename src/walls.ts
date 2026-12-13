@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { generator } from './canvas'
 import { wall as bricks } from './surfaces'
-import { walls, upperLevel } from './layout'
+import { sconces, walls, upperLevel } from './layout'
 import type { Box } from './floor'
 
 const walnut = '#955939',
@@ -113,17 +113,37 @@ export function buildWalls(
     for (const s of [-1, 1]) {
       const x = s * 0.825
       box(x, ground + 1.58, 0.24, 1.61, 3.11, 0.08, '#44746f')
-      box(x, ground + 2.02, 0.29, 1.32, 1.82, 0.04, '#f6d498')
-      box(x, ground + 2.02, 0.32, 1.21, 1.71, 0.04, '#97c9ce')
-      box(x, ground + 2.43, 0.35, 1.22, 0.054, 0.04, '#f6d498')
-      box(x, ground + 0.56, 0.29, 1.29, 0.75, 0.04, '#355b5b')
-      box(x, ground + 0.56, 0.32, 1.16, 0.62, 0.04, '#4d8580')
+      // Solid raised panels on both leaves of the entrance door.
+      for (const [y, height] of [
+        [2.03, 1.84],
+        [0.56, 0.75],
+      ]) {
+        box(x, ground + y, 0.29, 1.29, height, 0.04, '#355b5b')
+        box(x, ground + y, 0.32, 1.16, height - 0.13, 0.04, '#4d8580')
+      }
       box(s * 0.18, ground + 1.34, 0.37, 0.085, 0.56, 0.09, '#ffcf77')
     }
     box(0, 3.14, 0.14, 1.04, 0.42, 0.15, ink)
     box(0, 3.14, 0.23, 0.92, 0.31, 0.04, '#36be91')
     box(0, 3.14, 0.26, 0.37, 0.068, 0.01, white)
     for (const s of [-1, 1]) box(0.11, 3.14 + s * 0.062, 0.26, 0.089, 0.057, 0.01, white)
+  }
+
+  function paneling(x: number, width: number) {
+    box(x, 1.06, 0.04, width, 0.85, 0.15, wood)
+    const count = Math.round(width / 0.76)
+    for (let i = 0; i < count; i++) {
+      const offset = ((i + 0.5) / count - 0.5) * width
+      box(x + offset, 1.06, 0.127, 0.055, 0.84, 0.035, walnut)
+    }
+    box(x, 1.5, 0.1, width + 0.08, 0.12, 0.22, oak)
+  }
+
+  function sconce(x: number) {
+    const y = sconces.height
+    box(x, y - 0.05, 0.095, 0.38, 0.78, 0.15, walnut)
+    box(x, y, 0.21, 0.49, 0.58, 0.31, '#fff3be')
+    for (const end of [-1, 1]) box(x, y + end * 0.31, 0.21, 0.56, 0.08, 0.38, '#cd9246')
   }
 
   const facades = walls.map((wall) => {
@@ -161,27 +181,27 @@ export function buildWalls(
         box(x + (i - panes / 2) * 0.94, 2.24, 0.15, i % 2 ? 0.07 : 0.13, 3.02, 0.18, white)
       }
     }
+    const hasWindows = wall.name === 'north'
     const long = wall.name === 'north' || wall.name === 'south'
+    const posts = long ? [1.93, 7.84, 11.59, 15.62] : [2.22, 9.08]
     for (const s of [-1, 1]) {
-      if (long) {
+      if (hasWindows) {
         const x = s * 4.87
         bay(x, 6)
         bay(s * 13.6, 4)
-        print(s * 9.85, 0.082, s === 1)
         for (const edge of [-1, 1]) ivy(x - 0.21 + edge * 2.52, 3.9, 0.483)
         pot(x + 0.4, 0.8, 0.23, 0.44)
         pot(x + 0.86, 0.8, 0.23, 0.32, wood)
       } else {
-        // The side walls are solid brick with a wood dado and brass sconces.
-        const x = s * 5.65
-        box(x, 1.06, 0.04, 6.8, 0.85, 0.15, wood)
-        for (let i = -4; i <= 4; i++) box(x + i * 0.76, 1.06, 0.127, 0.055, 0.84, 0.035, walnut)
-        box(x, 1.5, 0.1, 6.88, 0.12, 0.22, oak)
-        box(x, 2.88, 0.095, 0.38, 0.78, 0.15, walnut)
-        box(x, 2.93, 0.21, 0.49, 0.58, 0.31, '#fff3be')
-        for (const end of [-1, 1]) box(x, 2.93 + end * 0.31, 0.21, 0.56, 0.08, 0.38, '#cd9246')
+        const first = posts[0],
+          last = posts[posts.length - 1]
+        paneling((s * (first + last)) / 2, last - first)
+        if (wall.name === 'south') {
+          for (const x of sconces.entrance) sconce(s * x)
+        } else sconce(s * sconces.side)
       }
-      for (const u of long ? [1.93, 7.84, 11.59, 15.62] : [2.22, 9.08]) {
+      if (long) print(s * 9.85, 0.082, s === 1)
+      for (const u of posts) {
         box(s * u, 2 - upperLevel / 2, 0.16, 0.21, 4 + upperLevel, 0.41, walnut)
       }
     }
@@ -195,7 +215,7 @@ export function buildWalls(
       ivy(-0.55, 1.76, 0.44)
     }
     flush(group)
-    return { group, wall }
+    return { group, wall, hasWindows }
   })
   function setClock(minutes: number) {
     hourHand.rotation.z = (-2 * Math.PI * (minutes % 720)) / 720

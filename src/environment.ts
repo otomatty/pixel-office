@@ -408,8 +408,10 @@ export function buildOffice(scene: THREE.Scene) {
     ) {
       lighting.hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
       lighting.renderShadow(renderer, camera)
-      for (const { group, wall } of facades) group.visible = wallVisible(wall, camera.position)
-      exterior.render(renderer, camera, distance)
+      for (const { group, wall, hasWindows } of facades) {
+        group.visible = wallVisible(wall, camera.position)
+        if (hasWindows && group.visible) exterior.render(renderer, camera, distance)
+      }
     },
     dispose() {
       lighting.dispose()
