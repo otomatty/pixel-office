@@ -148,3 +148,37 @@ test('8通りの見た目で4方向の歩行アニメーションが欠けず、
   expect(result.errors).toEqual([])
   expect(result.baselines).toHaveLength(1)
 })
+
+test('どの髪型でも表情を変えたときに眼鏡や目が輪郭からはみ出さない', async ({ page }) => {
+  await page.goto('/?ready')
+  await expect(button(page, 'オフィスに入る')).toBeVisible()
+  const issues = await page.evaluate(async (moduleURL) => {
+    const { choices, drawAvatar, loadAvatars } = await import(moduleURL)
+    await loadAvatars()
+    const errors: string[] = []
+    for (let hair = 0; hair < choices.hair.length; hair++) {
+      const avatar = { base: hair % 2, body: hair, hair, top: 0, bottom: 0 }
+      for (const direction of [0, 1, 2, 3]) {
+        let silhouette: Uint8ClampedArray | undefined
+        const variants = new Set<string>()
+        for (let face = 0; face < choices.face.length; face++) {
+          const canvas: HTMLCanvasElement = drawAvatar({ ...avatar, face }, direction, 0)
+          const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+          silhouette ??= data
+          for (let i = 3; i < data.length; i += 4) {
+            if (silhouette[i] !== data[i]) {
+              errors.push(`hair ${hair}, direction ${direction}, face ${face}: outline changed`)
+              break
+            }
+          }
+          variants.add(canvas.toDataURL())
+        }
+        const expected = direction === 2 ? 1 : choices.face.length
+        if (variants.size !== expected)
+          errors.push(`hair ${hair}, direction ${direction}: ${variants.size} expressions`)
+      }
+    }
+    return errors
+  }, '/src/avatar.ts')
+  expect(issues).toEqual([])
+})

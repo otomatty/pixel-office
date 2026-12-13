@@ -68,52 +68,97 @@ export function loadAvatars() {
 const width = 48
 const height = 60
 
-function expression(ctx: CanvasRenderingContext2D, avatar: Avatar, side: boolean) {
-  const { base, face, body } = avatar
-  const ink = '#261624'
-  const shadow = body >= 4 ? '#59282a' : '#b64f3d'
+// Highlights, midtones and two shadow values matched to the four skin
+// palettes in the sprite sheet.
+const faceTones = [
+  ['#fff0c8', '#f5b377', '#d17950', '#944433'],
+  ['#ffdb9e', '#e29354', '#b55835', '#79372b'],
+  ['#f8ad73', '#ba653d', '#92412c', '#622923'],
+  ['#e28d62', '#8d432e', '#702f26', '#4b2021'],
+]
+
+function expression(ctx: CanvasRenderingContext2D, avatar: Avatar, direction: 0 | 1 | 3) {
+  const { base, face, body, hair } = avatar
+  const side = direction !== 0
+  // The silver, bun and twin-tail profiles have a narrower face.
+  const profileEye = hair >= 4 && hair <= 6 ? 28 : 29
+  const [light, warm, shade, deep] = faceTones[body >> 1]
+  const ink = '#211424'
   const dot = (color: string, x: number, y: number, w = 1, h = 1) => {
     ctx.fillStyle = color
     ctx.fillRect(x, y, w, h)
   }
-  for (const x of side ? [29] : [19, 27]) {
-    const outer = x === 19 ? x - 1 : x + 2
-    if (face === 1 || face === 6 || (face === 7 && x !== 19)) {
-      dot(ink, x - 1, 17, 4)
-      if (face !== 6) {
+
+  // The bridge catches the light from above left, the jaw turns into shade.
+  if (side) {
+    dot(light, 31, 18)
+    dot(warm, 31, 19)
+    dot(shade, 26, 21)
+    dot(warm, 27, 21, 2)
+  } else {
+    dot(light, 23, 18)
+    dot(warm, 24, 18)
+    dot(warm, 20, 20)
+    dot(shade, 27, 20)
+    dot(warm, 21, 21, 2)
+    dot(warm, 25, 21, 2)
+  }
+
+  for (const x of side ? [profileEye] : [20, 26]) {
+    const left = x === 20
+    const outer = left ? x - 1 : x + 2
+    const inner = left ? x + 2 : x - 1
+    dot(shade, x - 1, 15, 4)
+    dot(warm, outer, 16, 1, 2)
+    dot(warm, x, 18, 2)
+    // Keep the wink on the same eye when the profile sprite is mirrored.
+    const wink = face === 7 && (direction === 3 || (!side && !left))
+    if (face === 1 || face === 6 || wink) {
+      if (face === 6) {
+        dot(deep, x - 1, 17, 4)
+        dot(ink, x, 17, 2)
+      } else {
         dot(ink, x, 16, 2)
-        dot(['#ffd8aa', '#edaf75', '#c17b51', '#96523e'][body >> 1], x, 17, 2)
+        dot(ink, outer, 17)
+        dot(deep, inner, 17)
       }
     } else {
-      dot(ink, x, 15, 2, 4)
-      dot('#65322e', x + 1, 18)
-      dot('#ffe8c0', x, 16)
-      if (base) dot(ink, outer, 15)
-    }
-    if (face === 3) {
-      dot(ink, outer, 13)
-      dot(ink, x, 14, 2)
+      dot(ink, x, 16, 2, 3)
+      dot(base ? ink : deep, outer, 16)
+      dot(light, inner, 17)
+      dot('#744333', x + (left ? 0 : 1), 18)
+      if (face === 3) {
+        dot(ink, outer, 14)
+        dot(ink, x, 15, 2)
+      }
     }
     if (face === 4) {
-      dot(shadow, outer, 19)
-      dot(shadow, x, 20)
-      dot(shadow, x + 1, 19)
+      dot(deep, outer, 18)
+      dot(deep, x, 19)
+      dot(shade, x + 1, 19)
     }
     if (face === 2 || face === 5) {
-      const rim = face === 2 ? '#542833' : '#303146'
+      const rim = face === 2 ? '#63332e' : '#30334a'
       const inset = face === 2 ? 1 : 0
-      dot(rim, x - 2 + inset, 14, 6 - 2 * inset)
-      dot(rim, x - 2 + inset, 19, 6 - 2 * inset)
-      dot(rim, x - 2, 14 + inset, 1, 6 - 2 * inset)
-      dot(rim, x + 3, 14 + inset, 1, 6 - 2 * inset)
-      dot('#fff6cb', x + 2, 15)
-      dot(rim, side ? 22 : 23, 16, side ? 5 : 2)
+      const start = left ? 18 : x - 1
+      dot(rim, start + inset, 15, 5 - 2 * inset)
+      dot(rim, start + inset, 19, 5 - 2 * inset)
+      dot(rim, start, 15 + inset, 1, 5 - 2 * inset)
+      dot(rim, start + 4, 15 + inset, 1, 5 - 2 * inset)
+      dot(light, start + 1, 16)
+      if (!left) dot(rim, 23, 16, start - 23)
     }
   }
-  const x = side ? 29 : 23
-  dot(shadow, x, 20, 2)
-  if (face === 1 || face === 7) dot('#ef7763', x, 21, 2)
-  else if (face === 0 && !side) dot(shadow, x + 2, 19)
+  const x = side ? profileEye : 23
+  if (face === 1) {
+    dot(deep, x, 20, 2)
+    dot(shade, x, 21)
+  } else if (face === 0 || face === 7) {
+    dot(warm, x, 20)
+    dot(face === 7 ? deep : shade, x + 1, 20)
+  } else {
+    dot(shade, x, 20, 2)
+  }
 }
 
 export function drawAvatar(
@@ -154,9 +199,9 @@ export function drawAvatar(
   layer(pose, 2 + top, fullness - 2 * base)
   const bob = phase % 2
   layer((hair % 4) * 3 + view, Math.floor(hair / 4), 0, bob)
-  if (view !== 2) {
+  if (direction !== 2) {
     ctx.translate(0, bob)
-    expression(ctx, avatar, view === 1)
+    expression(ctx, avatar, direction)
   }
   return canvas
 }
