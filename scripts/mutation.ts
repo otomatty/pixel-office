@@ -30,6 +30,9 @@ if (!mutate.length) {
   const mutants = await new Stryker({
     mutate,
     testRunner: 'command',
+    // All tsconfig paths are local to the sandbox. Skip Stryker 10's path rewrite,
+    // which depends on parseConfigFileTextToJson removed in TypeScript 7.
+    tsconfigFile: '',
     // Keep the exhaustive 45-seat traversal in CI. The instrumented grid search
     // is tested on focused routes in navigation.test.ts on every mutant.
     commandRunner: { command: "bun test --bail --path-ignore-patterns='**/seats.test.ts' tests" },
