@@ -209,11 +209,6 @@ function prepare() {
   presence.value = me.presence
   presence.onchange = () => setPresence(presence.value as Presence)
   mediaChanged()
-  const meter = $<HTMLMeterElement>('meter', ui)
-  clearInterval(meterTimer)
-  meterTimer = window.setInterval(() => {
-    if (!document.hidden) meter.value = media.level
-  }, 100)
 }
 function hud() {
   ui.innerHTML = `
@@ -524,6 +519,13 @@ function mediaChanged() {
     renderVideos()
     updateAudience()
   } else if ($('#preview')) {
+    const meter = $<HTMLMeterElement>('meter', ui)
+    clearInterval(meterTimer)
+    meter.value = 0
+    if (media.mic)
+      meterTimer = window.setInterval(() => {
+        if (!document.hidden) meter.value = media.level
+      }, 100)
     $('#preview').replaceChildren(...(media.preview ? [video(media.preview)] : []))
     void loadDevices(me.settings, ui)
   }

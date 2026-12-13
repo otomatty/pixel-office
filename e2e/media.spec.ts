@@ -14,7 +14,15 @@ async function setup(page: Page) {
   await page.addInitScript(() => {
     const Peer = window.RTCPeerConnection
     const peers: RTCPeerConnection[] = []
-    Object.assign(window, { peers })
+    const Audio = window.AudioContext
+    const contexts: AudioContext[] = []
+    Object.assign(window, { peers, contexts })
+    window.AudioContext = class extends Audio {
+      constructor(options?: AudioContextOptions) {
+        super(options)
+        contexts.push(this)
+      }
+    }
     window.RTCPeerConnection = class extends Peer {
       constructor(config?: RTCConfiguration) {
         super(config)
@@ -24,7 +32,29 @@ async function setup(page: Page) {
   })
 }
 
-type TestWindow = Window & { peers: RTCPeerConnection[] }
+type TestWindow = Window & { peers: RTCPeerConnection[]; contexts: AudioContext[] }
+
+const audioState = (page: Page) =>
+  page.evaluate(() => (window as unknown as TestWindow).contexts.at(-1)?.state)
+
+test('音声処理の休止中でもテスト音とマイク入力を再開し、使用後は再び休止する', async ({ page }) => {
+  await setup(page)
+  await page.goto('/?ready')
+  const speaker = page.getByRole('button', { name: 'テスト音を再生' })
+  await speaker.click()
+  await expect.poll(() => audioState(page)).toBe('suspended')
+  const position = () =>
+    page.evaluate(() => (window as unknown as TestWindow).contexts[0].currentTime)
+  const before = await position()
+  await speaker.click()
+  await expect.poll(position).toBeGreaterThan(before + 0.65)
+  await expect.poll(() => audioState(page)).toBe('suspended')
+  await page.getByRole('button', { name: 'マイクをオン', exact: true }).click()
+  await expect.poll(() => audioState(page)).toBe('running')
+  await expect.poll(position).toBeGreaterThan(before + 4)
+  await page.getByRole('button', { name: 'マイクをオフ' }).click()
+  await expect.poll(() => audioState(page)).toBe('suspended')
+})
 
 test('近くの2人でカメラ・画面共有・音声を開始し、通信を停止できる', async ({
   page,
@@ -113,8 +143,10 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
     await page.getByRole('button', { name: '画面共有を停止', exact: true }).click()
     await expect(shared).toHaveCount(0)
     await expect(enlarged).toHaveCount(0)
+    await expect.poll(() => audioState(viewer)).toBe('suspended')
     await page.getByRole('button', { name: 'マイクをオン', exact: true }).click()
     await expect(page.getByRole('button', { name: 'マイクをオフ', exact: true })).toBeVisible()
+    await expect.poll(() => audioState(viewer)).toBe('running')
     await expect
       .poll(() =>
         viewer.evaluate(async () => {
@@ -129,6 +161,7 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
     await page.getByRole('button', { name: 'カメラをオフ', exact: true }).click()
     await expect(video).toHaveCount(0)
     await page.getByRole('button', { name: 'マイクをオフ', exact: true }).click()
+    await expect.poll(() => audioState(viewer)).toBe('suspended')
     await expect
       .poll(() =>
         viewer.evaluate(() =>

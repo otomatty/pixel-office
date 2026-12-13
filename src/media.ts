@@ -148,6 +148,7 @@ class Link {
   mix(ctx: AudioContext | undefined, volume: number, pan: number) {
     if (!ctx || !this.received.mic) return
     if (!this.source) {
+      if (!volume) return
       // Chromium can stop pulling remote samples without a playing consumer.
       this.audio = new Audio()
       this.audio.muted = true
@@ -193,7 +194,11 @@ export class OfficeMedia {
   private others: Player[] = []
   private yaw = 0
   private lastVoice = 0
-  private ticker: number
+  private voiceTimer = 0
+  private peerTimer = 0
+  private idleTimer = 0
+  private idling = false
+  private tones = 0
   private stopped = false
   private shareRequest = 0
   private shareTimer = 0
@@ -201,19 +206,53 @@ export class OfficeMedia {
   private reportedAt = 0
   private retryAfter = 0
 
-  constructor(private options: Options) {
-    let ticks = 0
-    this.ticker = window.setInterval(() => {
-      if (!this.self) return
-      if (++ticks % 10 === 0) this.refresh()
-      if (this.mic && this.level > 0.09) this.lastVoice = Date.now()
-      const active = this.mic && this.self.presence === 'ok' && Date.now() - this.lastVoice < 400
-      if (active !== this.speaking.has(this.self.id)) {
-        if (active) this.speaking.add(this.self.id)
-        else this.speaking.delete(this.self.id)
-        this.options.change()
+  constructor(private options: Options) {}
+
+  private checkVoice = () => {
+    if (!this.self || !this.mic) return
+    if (this.level > 0.09) this.lastVoice = Date.now()
+    const active = this.self.presence === 'ok' && Date.now() - this.lastVoice < 400
+    if (active !== this.speaking.has(this.self.id)) {
+      if (active) this.speaking.add(this.self.id)
+      else this.speaking.delete(this.self.id)
+      this.options.change()
+    }
+  }
+
+  private updateActivity() {
+    const voice = !this.stopped && !!this.self && this.mic
+    if (voice !== !!this.voiceTimer) {
+      clearInterval(this.voiceTimer)
+      this.voiceTimer = voice ? window.setInterval(this.checkVoice, 100) : 0
+    }
+    const retry = !!this.self && (this.peers.size > 0 || Date.now() < this.retryAfter)
+    if (retry !== !!this.peerTimer) {
+      clearInterval(this.peerTimer)
+      this.peerTimer = retry ? window.setInterval(this.refresh, 1000) : 0
+    }
+    const context = this.context
+    if (!context || this.stopped) return
+    // Keep the context unlocked by the user's gesture, but stop processing
+    // silence. A remote track must wake it even if the tab is hidden.
+    const needed = this.mic || this.tones > 0 || [...this.peers.values()].some((p) => p.volume > 0)
+    if (needed) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = 0
+      if (this.idling) {
+        this.idling = false
+        void context.resume().catch(() => {})
       }
-    }, 100)
+    } else if (!this.idleTimer && !this.idling) {
+      // Avoid repeatedly suspending when crossing the edge of a conversation.
+      this.idleTimer = window.setTimeout(() => {
+        this.idleTimer = 0
+        if (context.state !== 'running') return
+        this.idling = true
+        void context.suspend().catch(() => {
+          this.idling = false
+        })
+      }, 1500)
+    }
   }
 
   get mic() {
@@ -246,7 +285,7 @@ export class OfficeMedia {
   resume() {
     if (this.stopped || !window.AudioContext) return
     this.context ??= new AudioContext({ latencyHint: 'interactive' })
-    if (this.context.state !== 'running') void this.context.resume().catch(() => {})
+    if (!this.idling && this.context.state !== 'running') void this.context.resume().catch(() => {})
     this.refresh()
   }
 
@@ -263,6 +302,12 @@ export class OfficeMedia {
     volume.gain.linearRampToValueAtTime(0.06, now + 0.03)
     volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.65)
     tone.connect(volume).connect(context.destination)
+    this.tones++
+    this.updateActivity()
+    tone.onended = () => {
+      this.tones--
+      this.updateActivity()
+    }
     tone.start(now)
     tone.stop(now + 0.7)
   }
@@ -402,7 +447,8 @@ export class OfficeMedia {
   }
 
   private refresh = () => {
-    if (!this.self || this.stopped) return
+    if (this.stopped) return
+    if (!this.self) return this.updateActivity()
     const self = { ...this.self, audio: this.mic, video: this.camera, share: this.sharing }
     const people = [self, ...this.others]
     let changed = false
@@ -488,6 +534,7 @@ export class OfficeMedia {
       this.peers.delete(id)
       if (this.streams.delete(id)) changed = true
     }
+    this.updateActivity()
     if (changed) this.options.change()
   }
 
@@ -502,6 +549,7 @@ export class OfficeMedia {
     // capture or honor a stale picker result after losing the office.
     if (this.share) this.set('share')
     this.pending = {}
+    this.updateActivity()
   }
 
   dispose() {
@@ -511,7 +559,7 @@ export class OfficeMedia {
     this.live.share?.getTracks().forEach((track) => track.stop())
     delete this.live.share
     this.leave()
-    clearInterval(this.ticker)
+    clearTimeout(this.idleTimer)
     for (const stream of Object.values(this.live))
       stream?.getTracks().forEach((track) => track.stop())
     this.live = {}
