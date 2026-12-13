@@ -40,3 +40,88 @@ test('招待を受けたメンバーは管理できず、削除すると接続�
     (await page.request.patch('/api/profile', { headers, data: { name: '再入室' } })).status(),
   ).toBe(401)
 })
+
+test('招待中のメールアドレスを検索してリンクを再表示し、招待を取り消せる', async ({ page }) => {
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const manage = async () => {
+    await button('設定').click()
+    await button('メンバー管理').click()
+  }
+  await manage()
+  const email = crypto.randomUUID() + '@example.org'
+  await page.getByPlaceholder('name@example.com').fill(email)
+  await button('招待リンクを作成').click()
+  const link = page.getByRole('textbox', { name: '招待リンク', exact: true })
+  await expect(link).toBeVisible()
+  const original = await link.inputValue()
+  expect(new URL(original).searchParams.get('invite')).toBeTruthy()
+  await button('閉じる').click()
+  await manage()
+  const search = page.getByRole('searchbox')
+  await search.fill('absent@example.org')
+  await expect(page.getByText('該当するメンバーはいません')).toBeVisible()
+  await search.fill(email.toUpperCase())
+  await expect(page.locator('#all-members .person')).toHaveCount(1)
+  await button('招待リンクを表示').click()
+  await expect(link).toHaveValue(original)
+  page.once('dialog', (dialog) => dialog.accept())
+  await button('招待を取り消す').click()
+  await expect(link).toHaveCount(0)
+  await expect(page.getByText('該当するメンバーはいません')).toBeVisible()
+  const denied = await page.request.get('/api/login' + new URL(original).search, {
+    maxRedirects: 0,
+  })
+  expect(denied.headers().location).toBe('/?denied=1')
+})
+
+test('Google ログインの準備不足、認証失敗、招待対象外を区別する', async ({ page }) => {
+  let ready = false
+  await page.route('**/api/session', (route) =>
+    route.fulfill({ json: { user: null, demo: false, loginReady: ready } }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'ログインの準備中です' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Google でログイン' })).toHaveCount(0)
+  ready = true
+  for (const [query, title] of [
+    ['invite=1', 'オフィスに招待されました'],
+    ['auth=failed', 'ログインを完了できませんでした'],
+    ['auth=cancelled', 'ログインをキャンセルしました'],
+    ['denied=1', 'オフィスに入れません'],
+  ]) {
+    await page.goto('/?' + query)
+    await expect(page.getByRole('heading', { name: title })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Google でログイン' })).toBeVisible()
+  }
+})
+
+test('別タブでアカウントが変わったら、古いタブの保存と再接続を拒否する', async ({ page }) => {
+  await page.goto('/?ready')
+  const enter = page.getByRole('button', { name: 'オフィスに入る' })
+  await expect(enter).toBeVisible()
+  const original = (await (await page.request.get('/api/session')).json()).user
+  const origin = new URL(page.url()).origin
+  const headers = { Origin: origin }
+  const response = await page.request.post('/api/members', {
+    headers,
+    data: { email: crypto.randomUUID() + '@example.org' },
+  })
+  const { link } = await response.json()
+  const second = await page.context().newPage()
+  try {
+    await second.goto('/api/login' + new URL(link, origin).search)
+    await expect(second.getByText('アバターを作る', { exact: true })).toBeVisible()
+    const next = (await (await page.request.get('/api/session')).json()).user
+    expect(next.id).not.toBe(original.id)
+    expect((await page.request.get('/api/ws?account=' + original.id, { headers })).status()).toBe(
+      401,
+    )
+    await page.locator('select[name=presence]').selectOption('focus')
+    await enter.click()
+    await expect(page.getByText('ログインが必要です', { exact: true })).toBeVisible()
+    expect((await (await page.request.get('/api/session')).json()).user).toEqual(next)
+  } finally {
+    await second.close()
+  }
+})

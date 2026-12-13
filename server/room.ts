@@ -56,6 +56,17 @@ export class Room {
     }
   }
 
+  nextExpiry(limit: number) {
+    for (const peer of this.peers.values()) limit = Math.min(limit, peer.expires)
+    return limit
+  }
+
+  revokeExpired(now = Date.now()) {
+    for (const { player, expires } of this.peers.values()) {
+      if (expires <= now) this.revoke(player.id)
+    }
+  }
+
   private broadcast(event: ServerEvent, skip?: WebSocket) {
     for (const { socket } of this.peers.values()) if (socket !== skip) send(socket, event)
   }
@@ -130,14 +141,15 @@ export class Room {
     this.broadcast({ type: 'join', player: peer.player })
   }
 
+  private shareAvailable(peer: Peer) {
+    return ![...this.peers.values()].some((other) => peer !== other && other.player.share)
+  }
+
   private update(peer: Peer, input: Changes) {
     const { player, socket } = peer
     const patch = sanitizePatch(player, input)
     if (!patch || Object.keys(patch).length === 0) return
-    if (
-      patch.share &&
-      [...this.peers.values()].some((other) => peer !== other && other.player.share)
-    ) {
+    if (patch.share && !this.shareAvailable(peer)) {
       patch.share = false
       send(socket, { type: 'update', id: player.id, patch: { share: false } })
       send(socket, { type: 'error', message: '別のメンバーが画面を共有しています。' })
@@ -152,11 +164,12 @@ export class Room {
   }
 
   receive(socket: WebSocket, raw: string | ArrayBuffer) {
+    const now = Date.now()
+    // Timers can fire late after hibernation. Check recipients as well as the sender.
+    this.revokeExpired(now)
     const [from] = this.ctx.getTags(socket)
     const peer = this.peers.get(from)
     if (!peer || peer.socket !== socket) return
-    const now = Date.now()
-    if (now >= peer.expires) return this.revoke(from)
     if (typeof raw !== 'string' || raw.length > 32768) return
     if (now - peer.window >= 1000) Object.assign(peer, { window: now, received: 0, posts: 0 })
     if (++peer.received > 120) return
@@ -173,6 +186,18 @@ export class Room {
       case 'update':
         if (event.patch) this.update(peer, event.patch)
         return
+      case 'share': {
+        if (!Number.isSafeInteger(event.request) || typeof event.active !== 'boolean') return
+        // Commit the exclusive slot before acknowledging. The sender will not
+        // attach screen tracks to any peer until it receives this response.
+        if (!event.active) {
+          if (player.share) this.update(peer, { share: false })
+          return
+        }
+        const accepted = player.presence === 'ok' && this.shareAvailable(peer)
+        if (accepted) this.update(peer, { share: true })
+        return send(socket, { type: 'share', request: event.request, accepted })
+      }
       case 'sit': {
         if (!Number.isSafeInteger(event.request)) return
         const seat = seatById(event.seat)
@@ -193,39 +218,63 @@ export class Room {
         return send(socket, { type: 'sit', request: event.request, accepted: true })
       }
       case 'chat': {
+        // Older clients send no ID. New ones keep the same random UUID across retries.
+        const id = event.id === undefined ? crypto.randomUUID() : event.id
+        if (
+          typeof id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+        )
+          return
+        const reject = () =>
+          send(socket, { type: 'error', chatId: id, message: 'メッセージを送信できませんでした。' })
         if (
           typeof event.body !== 'string' ||
           !event.body.trim() ||
           event.body.length > 500 ||
           ++peer.posts > 5
         ) {
-          return send(socket, { type: 'error', message: 'メッセージを送信できませんでした。' })
+          return reject()
         }
-        const message = {
-          id: crypto.randomUUID(),
+        const result = this.store.chat({
+          id,
           from,
           name: player.name,
           body: event.body.trim(),
           time: now,
-        }
-        this.store.chat(message)
-        return this.broadcast({ type: 'chat', message })
+        })
+        if (!result) return reject()
+        const eventToSend = { type: 'chat', message: result.message } as const
+        if (result.created) return this.broadcast(eventToSend)
+        return send(socket, eventToSend)
       }
       case 'reaction':
         if (reactions.includes(event.emoji) && ++peer.posts <= 5) {
           this.broadcast({ type: 'reaction', from, emoji: event.emoji })
         }
         return
-      case 'knock':
+      case 'knock': {
+        const other = this.peers.get(event.to)
+        if (
+          !other ||
+          other === peer ||
+          other.socket.readyState !== WebSocket.OPEN ||
+          other.player.presence !== 'ok' ||
+          player.presence !== 'ok'
+        )
+          return send(socket, {
+            type: 'error',
+            message: '今はノックできません。在席状況を確認してください。',
+          })
+        if (now - peer.knocked < 3000)
+          return send(socket, { type: 'error', message: 'ノックは3秒以上あけてください。' })
+        peer.knocked = now
+        persist(peer)
+        send(other.socket, { type: 'knock', from })
+        return send(socket, { type: 'knockSent', to: other.player.id })
+      }
       case 'signal': {
         const other = this.peers.get(event.to)
         if (!other || other === peer || other.player.presence !== 'ok') return
-        if (event.type === 'knock') {
-          if (player.presence !== 'ok' || now - peer.knocked < 3000) return
-          peer.knocked = now
-          persist(peer)
-          return send(other.socket, { type: 'knock', from })
-        }
         if (
           player.presence === 'ok' &&
           Math.hypot(player.x - other.player.x, player.z - other.player.z) <= 8.5

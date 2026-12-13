@@ -28,19 +28,34 @@ export type Player = Position & {
   speaking: boolean
 }
 export type Profile = Player & { email: string; admin: boolean; settings: Settings; first: boolean }
-export type Session = { user: Profile | null; demo: boolean; iceServers?: RTCIceServer[] }
-export type Member = { id: string; name: string; email: string; admin: boolean; invited: boolean }
+export type Session = {
+  user: Profile | null
+  demo: boolean
+  loginReady: boolean
+  iceServers?: RTCIceServer[]
+  iceInvalid?: boolean
+}
+export type Member = {
+  id: string
+  name: string
+  email: string
+  admin: boolean
+  invited: boolean
+  link?: string
+}
 export type Chat = { id: string; from: string; name: string; body: string; time: number }
 export type Changes = Partial<Omit<Player, 'id' | 'name'>>
 export type ClientEvent =
+  | { type: 'share'; request: number; active: boolean }
   | { type: 'sit'; seat: string; request: number }
   | { type: 'reaction'; emoji: string }
   | { type: 'update'; patch: Changes }
   | { type: 'signal'; to: string; data: unknown }
-  | { type: 'chat'; body: string }
+  | { type: 'chat'; id?: string; body: string }
   | { type: 'knock'; to: string }
   | { type: 'ping' }
 export type ServerEvent =
+  | { type: 'share'; request: number; accepted: boolean }
   | { type: 'sit'; request: number; accepted: boolean }
   | { type: 'disconnect'; code: number }
   | { type: 'reaction'; from: string; emoji: string }
@@ -51,7 +66,8 @@ export type ServerEvent =
   | { type: 'signal'; from: string; data: unknown }
   | { type: 'chat'; message: Chat }
   | { type: 'knock'; from: string }
-  | { type: 'error'; message: string }
+  | { type: 'knockSent'; to: string }
+  | { type: 'error'; message: string; chatId?: string }
   | { type: 'pong' }
 export const defaultAvatar: Avatar = { base: 0, body: 0, hair: 0, face: 0, top: 0, bottom: 0 }
 export const defaultSettings: Settings = {

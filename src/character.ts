@@ -116,6 +116,10 @@ export class Character {
       this.appearance = key
     }
     if (this.label.lastChild!.textContent !== p.name) this.label.lastChild!.textContent = p.name
+    this.updateStatus(p)
+  }
+
+  updateStatus(p: Player) {
     this.label.classList.toggle('speaking', p.speaking)
     const status = 'status ' + p.presence
     if (this.status.className !== status) this.status.className = status

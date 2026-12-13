@@ -177,11 +177,16 @@ export function createLens({ hero, slope, daylight }: ReturnType<typeof createLi
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
+    softwareAuto = false,
   ) {
     const { x: w, y: h } = renderer.getDrawingBufferSize(size)
     frame.setSize(w, h)
-    // Avoid an additional multisampled color and depth buffer at high DPI.
-    frame.samples = w * h <= 2560 * 1440 ? 2 : 0
+    // Avoid multisample buffers on software renderers and very large displays.
+    const samples = !softwareAuto && w * h <= 2560 * 1440 ? 2 : 0
+    if (frame.samples !== samples) {
+      frame.dispose()
+      frame.samples = samples
+    }
     for (const target of [light, horizontal, bloom])
       target.setSize(Math.ceil(w / 3), Math.ceil(h / 3))
     renderer.setRenderTarget(frame)

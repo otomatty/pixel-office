@@ -205,13 +205,27 @@ export class Store {
   }
 
   chat(message: Chat) {
-    this.sql.exec(
-      'INSERT INTO chat VALUES(?,?,?,?)',
-      message.id,
-      message.from,
-      message.body,
-      message.time,
-    )
+    // A retry can arrive after the first commit but before the browser saw its echo.
+    const inserted = this.sql
+      .exec(
+        'INSERT INTO chat VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id',
+        message.id,
+        message.from,
+        message.body,
+        message.time,
+      )
+      .toArray()
+    if (inserted.length) return { message, created: true }
+    const saved = this.sql
+      .exec<{ time: number }>(
+        'SELECT time FROM chat WHERE id=? AND author=? AND body=? AND time>?',
+        message.id,
+        message.from,
+        message.body,
+        Date.now() - historyLifetime,
+      )
+      .toArray()[0]
+    if (saved) return { message: { ...message, time: saved.time }, created: false }
   }
 
   history(): Chat[] {

@@ -1,12 +1,13 @@
 import { cameraYaw } from '../src/camera'
 import { DurableObject } from 'cloudflare:workers'
 import type { Profile, Session } from '../src/types'
-import { cookie, googleIdentity, redirect, startGoogle, type Credentials } from './google'
+import { cookie, googleIdentity, redirect, startGoogle } from './google'
 import { Room } from './room'
 import { day, sessionLifetime } from './store'
 import { readProfileBody, validAvatar, validSettings } from './validation'
 
-type Env = Credentials & { LOCAL_DEMO?: string; ADMIN_EMAIL: string; ICE_SERVERS?: string }
+import { loginConfigured, parseIce, validEmail, type Env } from './config'
+
 const noStore = { 'Cache-Control': 'no-store' }
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: noStore })
 const error = (status: number, message: string) => json({ error: message }, status)
@@ -35,12 +36,29 @@ export class Office extends DurableObject<Env> {
   private cookieKey = this.demo ? 'pixel-demo' : '__Host-pixel'
 
   private session(user?: Profile) {
-    const data: Session = { user: user ?? null, demo: this.demo }
-    if (user && this.env.ICE_SERVERS) data.iceServers = JSON.parse(this.env.ICE_SERVERS)
+    const data: Session = {
+      user: user ?? null,
+      demo: this.demo,
+      loginReady: this.demo || loginConfigured(this.env),
+    }
+    if (user) {
+      const ice = parseIce(this.env.ICE_SERVERS)
+      if (!ice) data.iceInvalid = true
+      else if (ice.length) data.iceServers = ice
+    }
     return json(data)
   }
 
-  private login(user: Profile, response: Response) {
+  private endSession(token: string) {
+    if (!token) return
+    this.store.logout(token)
+    for (const peer of this.room.peers.values()) {
+      if (peer.token === token) this.room.revoke(peer.player.id)
+    }
+  }
+
+  private login(user: Profile, response: Response, previous = '') {
+    this.endSession(previous)
     const lifetime = this.demo ? day : sessionLifetime
     const token = this.store.login(user.id, lifetime)
     const secure = this.demo ? '' : '; Secure'
@@ -59,40 +77,45 @@ export class Office extends DurableObject<Env> {
   }
 
   private async ensureAlarm() {
-    if ((await this.ctx.storage.getAlarm()) === null)
-      await this.ctx.storage.setAlarm(Date.now() + day)
+    const scheduled = await this.ctx.storage.getAlarm()
+    const due = this.room.nextExpiry(Date.now() + day)
+    if (scheduled === null || due < scheduled) await this.ctx.storage.setAlarm(due)
   }
 
   async alarm() {
     this.store.cleanup(this.demo)
-    for (const { player, expires } of this.room.peers.values()) {
-      if (expires <= Date.now()) this.room.revoke(player.id)
-    }
+    this.room.revokeExpired()
     if (
       this.ctx.storage.sql
         .exec('SELECT 1 FROM chat UNION ALL SELECT 1 FROM sessions LIMIT 1')
         .toArray().length
     ) {
-      await this.ctx.storage.setAlarm(Date.now() + day)
+      await this.ctx.storage.setAlarm(this.room.nextExpiry(Date.now() + day))
     }
+  }
+
+  private inviteLink(id: string) {
+    return '/?invite=' + (this.demo ? id : '1')
   }
 
   private async authenticate(req: Request, url: URL) {
     if (this.demo) {
       const user = this.store.demo(cookie(req, 'pixel-account'), url.searchParams.get('invite'))
-      return user ? this.login(user, redirect('/')) : redirect('/?denied=1')
+      return user
+        ? this.login(user, redirect('/'), cookie(req, this.cookieKey))
+        : redirect('/?denied=1')
     }
-    if (!this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET || !this.env.ADMIN_EMAIL) {
-      return error(503, 'Google ログインの設定が必要です。')
-    }
+    if (!loginConfigured(this.env)) return redirect('/?auth=setup')
     if (url.pathname === '/api/login') return startGoogle(url.origin, this.env)
     const identity = await googleIdentity(req, this.env).catch(() => undefined)
     const user = identity && this.store.google(identity, this.env.ADMIN_EMAIL)
+    const cancelled = url.searchParams.get('error') === 'access_denied'
+    const failure = identity ? '/?denied=1' : cancelled ? '/?auth=cancelled' : '/?auth=failed'
     const response = redirect(
-      user ? '/' : '/?denied=1',
+      user ? '/' : failure,
       '__Host-oauth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0',
     )
-    return user ? this.login(user, response) : response
+    return user ? this.login(user, response, cookie(req, this.cookieKey)) : response
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -117,6 +140,7 @@ export class Office extends DurableObject<Env> {
       }
     }
 
+    this.room.revokeExpired()
     const token = cookie(req, this.cookieKey)
     const session = this.store.session(token)
     const user = session?.user
@@ -128,9 +152,14 @@ export class Office extends DurableObject<Env> {
       }
       return this.session(user)
     }
+    // Tabs share cookies. Never apply an old tab's actions to a newly signed-in
+    // account. The expected public member ID is a consistency check only.
+    const expected =
+      path === '/api/ws' ? url.searchParams.get('account') : req.headers.get('X-Pixel-Account')
+    if (expected && expected !== user?.id)
+      return error(401, 'アカウントを確認して再入室してください。')
     if (path === '/api/logout' && method === 'POST') {
-      this.store.logout(token)
-      if (user && this.room.peers.get(user.id)?.token === token) this.room.revoke(user.id)
+      this.endSession(token)
       const response = json({ ok: true })
       response.headers.append(
         'Set-Cookie',
@@ -143,7 +172,9 @@ export class Office extends DurableObject<Env> {
     if (path === '/api/ws' && method === 'GET') {
       if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return error(426, 'WebSocket 接続が必要です。')
-      return this.room.connect(user, token, session.expires)
+      const connection = this.room.connect(user, token, session.expires)
+      this.ctx.waitUntil(this.ensureAlarm())
+      return connection
     }
     if (path === '/api/profile' && method === 'PATCH') {
       if (input.settings !== undefined) {
@@ -167,15 +198,23 @@ export class Office extends DurableObject<Env> {
     }
 
     if (!user.admin) return error(403, '管理者のみ操作できます。')
-    if (path === '/api/members' && method === 'GET') return json(this.store.members())
+    if (path === '/api/members' && method === 'GET') {
+      return json(
+        this.store
+          .members()
+          .map((member) =>
+            member.invited ? { ...member, link: this.inviteLink(member.id) } : member,
+          ),
+      )
+    }
     if (path === '/api/members' && method === 'POST') {
       const email = typeof input.email === 'string' && input.email.trim().toLowerCase()
-      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!email || !validEmail(email)) {
         return error(400, 'メールアドレスを確認してください。')
       }
       const member = this.store.invite(email)
       if (!member) return error(409, 'このメールアドレスは登録済みです。')
-      return json({ member, link: '/?invite=' + (this.demo ? member.id : '1') }, 201)
+      return json({ member, link: this.inviteLink(member.id) }, 201)
     }
     if (path.startsWith('/api/members/') && method === 'DELETE') {
       const id = path.slice('/api/members/'.length)

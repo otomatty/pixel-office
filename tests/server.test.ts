@@ -212,11 +212,13 @@ test('profile size limit counts streamed bytes and cancels oversized bodies', as
 
 test('knocks require both members to be available and rejected knocks consume no cooldown', () => {
   const received: string[] = []
+  const replies: string[] = []
   const sockets = ['sender', 'recipient'].map((id) => ({
     id,
     readyState: WebSocket.OPEN,
     send(value: string) {
-      received.push(value)
+      if (id === 'recipient') received.push(value)
+      else replies.push(value)
     },
     serializeAttachment() {},
     deserializeAttachment() {
@@ -240,7 +242,15 @@ test('knocks require both members to be available and rejected knocks consume no
     member.player.presence = 'ok'
   }
   expect(received).toHaveLength(0)
+  expect(replies).toHaveLength(4)
+  expect(replies.every((message) => JSON.parse(message).type === 'error')).toBe(true)
   knock()
+  expect(JSON.parse(replies.at(-1)!)).toEqual({ type: 'knockSent', to: 'recipient' })
+  knock()
+  expect(JSON.parse(replies.at(-1)!)).toMatchObject({
+    type: 'error',
+    message: expect.stringContaining('3秒'),
+  })
   expect(received.map((message) => JSON.parse(message))).toEqual([
     { type: 'knock', from: 'sender' },
   ])
@@ -322,4 +332,88 @@ test('着席中に設定や位置を保存しても次回は席のそばの歩�
     expect(saved).toMatchObject(seat.exit)
     expect(saved.seat).toBeFalsy()
   }
+})
+
+test('期限切れの受信者は休止から復帰した直後も配信対象外になる', () => {
+  const now = Date.now()
+  const sockets = ['sender', 'expired', 'active'].map((id, index) => ({
+    id,
+    events: [] as ServerEvent[],
+    readyState: WebSocket.OPEN,
+    send(value: string) {
+      this.events.push(JSON.parse(value))
+    },
+    close() {},
+    deserializeAttachment() {
+      return {
+        player: { id, presence: 'ok' },
+        expires: now + [30000, -1, 20000][index],
+        knocked: 0,
+      }
+    },
+  }))
+  const room = new Room({
+    storage: { sql: { exec() {} } },
+    getTags: (socket: { id: string }) => [socket.id],
+    getWebSockets: () => sockets,
+  } as unknown as DurableObjectState)
+  room.receive(room.peers.get('sender')!.socket, JSON.stringify({ type: 'reaction', emoji: '👋' }))
+  expect(sockets[1].events).toEqual([{ type: 'disconnect', code: 4001 }])
+  expect(sockets[2].events).toEqual([
+    { type: 'leave', id: 'expired' },
+    { type: 'reaction', from: 'sender', emoji: '👋' },
+  ])
+  expect(room.nextExpiry(now + day)).toBe(now + 20000)
+})
+
+test('チャットの再送時は元の発言だけを確認し、別の投稿者や本文への差し替えを拒否する', () => {
+  const store = database()
+  const alice = store.demo('')!
+  const bob = store.demo('')!
+  const message = {
+    id: crypto.randomUUID(),
+    body: '会議を始めます',
+    from: alice.id,
+    name: alice.name,
+    time: Date.now(),
+  }
+  expect(store.chat(message)).toEqual({ message, created: true })
+  expect(store.chat({ ...message, time: message.time + 1000 })).toEqual({ message, created: false })
+  expect(store.chat({ ...message, from: bob.id })).toBeUndefined()
+  expect(store.chat({ ...message, body: '異なる本文' })).toBeUndefined()
+  expect(store.history()).toEqual([message])
+})
+
+test('同時に画面共有を要求したときは一人だけが許可され、停止後に交代できる', () => {
+  const sockets = ['a', 'b'].map((id) => ({
+    id,
+    readyState: WebSocket.OPEN,
+    events: [] as ServerEvent[],
+    send(value: string) {
+      this.events.push(JSON.parse(value))
+    },
+    serializeAttachment() {},
+    deserializeAttachment() {
+      return {
+        player: { id, presence: 'ok', share: false },
+        expires: Date.now() + 60000,
+        saved: Date.now(),
+      }
+    },
+  }))
+  const room = new Room({
+    storage: { sql: { exec() {} } },
+    getTags: (socket: { id: string }) => [socket.id],
+    getWebSockets: () => sockets,
+  } as unknown as DurableObjectState)
+  const send = (id: string, request: number, active: boolean) =>
+    room.receive(room.peers.get(id)!.socket, JSON.stringify({ type: 'share', request, active }))
+  send('a', 1, true)
+  send('b', 2, true)
+  expect(sockets[0].events.at(-1)).toEqual({ type: 'share', request: 1, accepted: true })
+  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 2, accepted: false })
+  expect(room.peers.get('b')!.player.share).toBe(false)
+  send('a', 3, false)
+  send('b', 4, true)
+  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 4, accepted: true })
 })

@@ -1,10 +1,11 @@
-import { distance, spatialAudio, wantsVideo } from './proximity'
+import { distance, outgoingTo, spatialAudio, wantsVideo } from './proximity'
 import type { Player } from './types'
 
-type Device = 'mic' | 'camera' | 'share'
+import { deviceError, unavailable, type Device } from './readiness'
 type Videos = { camera?: MediaStream; share?: MediaStream }
 type Options = {
   send: (to: string, data: unknown) => void
+  requestShare: (request: number, active: boolean) => boolean
   change: () => void
   error: (text: string) => void
   iceServers?: RTCIceServer[]
@@ -147,6 +148,7 @@ class Link {
   mix(ctx: AudioContext | undefined, volume: number, pan: number) {
     if (!ctx || !this.received.mic) return
     if (!this.source) {
+      if (!volume) return
       // Chromium can stop pulling remote samples without a playing consumer.
       this.audio = new Audio()
       this.audio.muted = true
@@ -192,24 +194,65 @@ export class OfficeMedia {
   private others: Player[] = []
   private yaw = 0
   private lastVoice = 0
-  private ticker: number
+  private voiceTimer = 0
+  private peerTimer = 0
+  private idleTimer = 0
+  private idling = false
+  private tones = 0
   private stopped = false
+  private shareRequest = 0
+  private shareTimer = 0
+  private granted = false
   private reportedAt = 0
   private retryAfter = 0
 
-  constructor(private options: Options) {
-    let ticks = 0
-    this.ticker = window.setInterval(() => {
-      if (!this.self) return
-      if (++ticks % 10 === 0) this.refresh()
-      if (this.mic && this.level > 0.09) this.lastVoice = Date.now()
-      const active = this.mic && this.self.presence === 'ok' && Date.now() - this.lastVoice < 400
-      if (active !== this.speaking.has(this.self.id)) {
-        if (active) this.speaking.add(this.self.id)
-        else this.speaking.delete(this.self.id)
-        this.options.change()
+  constructor(private options: Options) {}
+
+  private checkVoice = () => {
+    if (!this.self || !this.mic) return
+    if (this.level > 0.09) this.lastVoice = Date.now()
+    const active = this.self.presence === 'ok' && Date.now() - this.lastVoice < 400
+    if (active !== this.speaking.has(this.self.id)) {
+      if (active) this.speaking.add(this.self.id)
+      else this.speaking.delete(this.self.id)
+      this.options.change()
+    }
+  }
+
+  private updateActivity() {
+    const voice = !this.stopped && !!this.self && this.mic
+    if (voice !== !!this.voiceTimer) {
+      clearInterval(this.voiceTimer)
+      this.voiceTimer = voice ? window.setInterval(this.checkVoice, 100) : 0
+    }
+    const retry = !!this.self && (this.peers.size > 0 || Date.now() < this.retryAfter)
+    if (retry !== !!this.peerTimer) {
+      clearInterval(this.peerTimer)
+      this.peerTimer = retry ? window.setInterval(this.refresh, 1000) : 0
+    }
+    const context = this.context
+    if (!context || this.stopped) return
+    // Keep the context unlocked by the user's gesture, but stop processing
+    // silence. A remote track must wake it even if the tab is hidden.
+    const needed = this.mic || this.tones > 0 || [...this.peers.values()].some((p) => p.volume > 0)
+    if (needed) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = 0
+      if (this.idling) {
+        this.idling = false
+        void context.resume().catch(() => {})
       }
-    }, 100)
+    } else if (!this.idleTimer && !this.idling) {
+      // Avoid repeatedly suspending when crossing the edge of a conversation.
+      this.idleTimer = window.setTimeout(() => {
+        this.idleTimer = 0
+        if (context.state !== 'running') return
+        this.idling = true
+        void context.suspend().catch(() => {
+          this.idling = false
+        })
+      }, 1500)
+    }
   }
 
   get mic() {
@@ -220,6 +263,9 @@ export class OfficeMedia {
   }
   get share() {
     return !!this.live.share
+  }
+  get sharing() {
+    return this.share && this.granted
   }
   get preview() {
     return this.live.camera
@@ -239,8 +285,31 @@ export class OfficeMedia {
   resume() {
     if (this.stopped || !window.AudioContext) return
     this.context ??= new AudioContext({ latencyHint: 'interactive' })
-    if (this.context.state !== 'running') void this.context.resume().catch(() => {})
+    if (!this.idling && this.context.state !== 'running') void this.context.resume().catch(() => {})
     this.refresh()
+  }
+
+  testSpeaker() {
+    this.resume()
+    const context = this.context
+    if (!context) return this.options.error('この環境では音を再生できません。')
+    const tone = context.createOscillator()
+    const volume = context.createGain()
+    const now = context.currentTime
+    tone.frequency.setValueAtTime(523.25, now)
+    tone.frequency.setValueAtTime(659.25, now + 0.2)
+    volume.gain.setValueAtTime(0, now)
+    volume.gain.linearRampToValueAtTime(0.06, now + 0.03)
+    volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.65)
+    tone.connect(volume).connect(context.destination)
+    this.tones++
+    this.updateActivity()
+    tone.onended = () => {
+      this.tones--
+      this.updateActivity()
+    }
+    tone.start(now)
+    tone.stop(now + 0.7)
   }
 
   async toggle(kind: Device, deviceId?: string) {
@@ -262,11 +331,10 @@ export class OfficeMedia {
     const key = (this.pending[kind] = Symbol())
     try {
       const devices = navigator.mediaDevices
-      if (!devices || (kind === 'share' && !devices.getDisplayMedia)) {
-        this.options.error('このブラウザまたは接続では利用できません。HTTPS で開いてください。')
-        return
-      }
-      const id = deviceId ? { ideal: deviceId } : undefined
+      const reason = unavailable(kind)
+      if (reason) return this.options.error(reason)
+      // Never substitute an unselected camera or microphone without consent.
+      const id = deviceId ? { exact: deviceId } : undefined
       const stream =
         kind === 'share'
           ? await devices.getDisplayMedia({
@@ -297,21 +365,49 @@ export class OfficeMedia {
         return
       }
       this.set(kind, stream)
-    } catch {
-      if (this.pending[kind] === key)
-        this.options.error(
-          { mic: 'マイク', camera: 'カメラ', share: '画面共有' }[kind] +
-            'を開始できません。機器とブラウザの許可を確認してください。',
-        )
+    } catch (error) {
+      if (this.pending[kind] === key) {
+        if (this.live[kind]) this.set(kind)
+        this.options.error(deviceError(kind, error))
+      }
     } finally {
       if (this.pending[kind] === key) delete this.pending[kind]
     }
+  }
+
+  shareResult(request: number, accepted: boolean) {
+    if (request !== this.shareRequest || !this.share || this.granted) return
+    clearTimeout(this.shareTimer)
+    if (!accepted) {
+      this.set('share')
+      this.options.error('別のメンバーが画面を共有しています。')
+      return
+    }
+    this.granted = true
+    this.options.change()
+    this.refresh()
   }
 
   private set(kind: Device, stream?: MediaStream) {
     delete this.pending[kind]
     this.live[kind]?.getTracks().forEach((track) => track.stop())
     this.live[kind] = stream
+    if (kind === 'share') {
+      clearTimeout(this.shareTimer)
+      this.granted = false
+      const request = ++this.shareRequest
+      if (!this.options.requestShare(request, !!stream) && stream) {
+        this.set('share')
+        this.options.error('接続後にもう一度画面共有を開始してください。')
+        return
+      }
+      if (stream)
+        this.shareTimer = window.setTimeout(() => {
+          if (request !== this.shareRequest || this.granted) return
+          this.set('share')
+          this.options.error('共有の開始を確認できなかったため、画面共有を停止しました。')
+        }, 10000)
+    }
     if (stream)
       stream.getTracks()[0].onended = () => {
         if (this.live[kind] === stream) this.set(kind)
@@ -351,8 +447,9 @@ export class OfficeMedia {
   }
 
   private refresh = () => {
-    if (!this.self || this.stopped) return
-    const self = { ...this.self, audio: this.mic, video: this.camera, share: this.share }
+    if (this.stopped) return
+    if (!this.self) return this.updateActivity()
+    const self = { ...this.self, audio: this.mic, video: this.camera, share: this.sharing }
     const people = [self, ...this.others]
     let changed = false
     const stale = new Set(this.peers.keys())
@@ -366,8 +463,7 @@ export class OfficeMedia {
         if (!(self.audio || self.video || self.share || other.audio || other.video || other.share))
           continue
         const inside = d < 8
-        const sendCamera = wantsVideo(other, people, self, 'video')
-        const sendScreen = wantsVideo(other, people, self, 'share')
+        const outgoing = outgoingTo(self, other, people)
         const receiveCamera = wantsVideo(self, people, other, 'video')
         const receiveScreen = wantsVideo(self, people, other, 'share')
         // Do not allocate idle ICE/TURN connections between two cameras
@@ -375,7 +471,14 @@ export class OfficeMedia {
         // half-metre outer band but remove every track immediately.
         if (
           inside &&
-          !(self.audio || other.audio || sendCamera || sendScreen || receiveCamera || receiveScreen)
+          !(
+            self.audio ||
+            other.audio ||
+            outgoing.video ||
+            outgoing.share ||
+            receiveCamera ||
+            receiveScreen
+          )
         )
           continue
         if (
@@ -413,9 +516,9 @@ export class OfficeMedia {
         const { gain, pan } = spatialAudio(other.x - self.x, other.z - self.z, this.yaw)
         peer.mix(this.context, other.audio ? gain : 0, pan)
         peer.sync([
-          (inside && this.live.mic?.getAudioTracks()[0]) || null,
-          (sendCamera && this.live.camera?.getVideoTracks()[0]) || null,
-          (sendScreen && this.live.share?.getVideoTracks()[0]) || null,
+          (outgoing.audio && this.live.mic?.getAudioTracks()[0]) || null,
+          (outgoing.video && this.live.camera?.getVideoTracks()[0]) || null,
+          (outgoing.share && this.live.share?.getVideoTracks()[0]) || null,
         ])
         const camera = receiveCamera ? liveVideo(peer.received.camera) : undefined
         const share = receiveScreen ? liveVideo(peer.received.share) : undefined
@@ -431,6 +534,7 @@ export class OfficeMedia {
       this.peers.delete(id)
       if (this.streams.delete(id)) changed = true
     }
+    this.updateActivity()
     if (changed) this.options.change()
   }
 
@@ -441,14 +545,21 @@ export class OfficeMedia {
     this.peers.clear()
     this.streams.clear()
     this.speaking.clear()
+    // A reconnect may place us near different people. Never resume screen
+    // capture or honor a stale picker result after losing the office.
+    if (this.share) this.set('share')
     this.pending = {}
+    this.updateActivity()
   }
 
   dispose() {
     if (this.stopped) return
     this.stopped = true
+    clearTimeout(this.shareTimer)
+    this.live.share?.getTracks().forEach((track) => track.stop())
+    delete this.live.share
     this.leave()
-    clearInterval(this.ticker)
+    clearTimeout(this.idleTimer)
     for (const stream of Object.values(this.live))
       stream?.getTracks().forEach((track) => track.stop())
     this.live = {}

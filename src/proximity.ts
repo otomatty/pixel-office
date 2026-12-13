@@ -41,3 +41,18 @@ export function wantsVideo(
   }
   return true
 }
+
+// Use the same subscription rules for the user's audience and WebRTC tracks.
+// These are intended recipients, not receipts for decoded audio or video.
+export function outgoingTo(source: Participant, listener: Participant, people: Participant[]) {
+  return {
+    audio:
+      source.audio &&
+      source.presence === 'ok' &&
+      listener.presence === 'ok' &&
+      source.id !== listener.id &&
+      distance(source, listener) < 8,
+    video: wantsVideo(listener, people, source, 'video'),
+    share: wantsVideo(listener, people, source, 'share'),
+  }
+}
