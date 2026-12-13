@@ -1,0 +1,61 @@
+export type Avatar = {
+  base: number
+  body: number
+  hair: number
+  face: number
+  top: number
+  bottom: number
+}
+export type Presence = 'ok' | 'focus' | 'away'
+export type Position = { x: number; z: number; dir: number } // dir in radians, 0 = toward +z, clockwise toward +x
+export type Settings = {
+  yaw: number
+  pitch: number
+  distance: number
+  quality: 'auto' | 'low' | 'mid' | 'high'
+  mic: string
+  camera: string
+}
+export type Player = Position & {
+  id: string
+  name: string
+  avatar: Avatar
+  presence: Presence
+  audio: boolean
+  video: boolean
+  share: boolean
+  speaking: boolean
+}
+export type Profile = Player & { email: string; admin: boolean; settings: Settings; first: boolean }
+export type Session = { user: Profile | null; demo: boolean; iceServers?: RTCIceServer[] }
+export type Member = { id: string; name: string; email: string; admin: boolean; invited: boolean }
+export type Chat = { id: string; from: string; name: string; body: string; time: number }
+export type Changes = Partial<Omit<Player, 'id' | 'name'>>
+export type ClientEvent =
+  | { type: 'reaction'; emoji: string }
+  | { type: 'update'; patch: Changes }
+  | { type: 'signal'; to: string; data: unknown }
+  | { type: 'chat'; body: string }
+  | { type: 'knock'; to: string }
+  | { type: 'ping' }
+export type ServerEvent =
+  | { type: 'disconnect'; code: number }
+  | { type: 'reaction'; from: string; emoji: string }
+  | { type: 'init'; players: Player[]; messages: Chat[] }
+  | { type: 'join'; player: Player }
+  | { type: 'leave'; id: string }
+  | { type: 'update'; id: string; patch: Changes }
+  | { type: 'signal'; from: string; data: unknown }
+  | { type: 'chat'; message: Chat }
+  | { type: 'knock'; from: string }
+  | { type: 'error'; message: string }
+  | { type: 'pong' }
+export const defaultAvatar: Avatar = { base: 0, body: 0, hair: 0, face: 0, top: 0, bottom: 0 }
+export const defaultSettings: Settings = {
+  yaw: 0,
+  pitch: 15,
+  distance: 27,
+  quality: 'auto',
+  mic: '',
+  camera: '',
+}

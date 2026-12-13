@@ -1,0 +1,197 @@
+import { DurableObject } from 'cloudflare:workers'
+import type { Profile, Session } from '../src/types'
+import { cookie, googleIdentity, redirect, startGoogle, type Credentials } from './google'
+import { Room } from './room'
+import { day, sessionLifetime } from './store'
+import { readProfileBody, validAvatar, validSettings } from './validation'
+
+type Env = Credentials & { LOCAL_DEMO?: string; ADMIN_EMAIL: string; ICE_SERVERS?: string }
+const noStore = { 'Cache-Control': 'no-store' }
+const json = (value: unknown, status = 200) => Response.json(value, { status, headers: noStore })
+const error = (status: number, message: string) => json({ error: message }, status)
+
+// DEV is compiled away in builds. Development and production must never share account data.
+function localDemo(env: Env) {
+  return import.meta.env.DEV && env.LOCAL_DEMO === 'enabled'
+}
+
+export default {
+  fetch(req, env, ctx) {
+    const { origin, pathname } = new URL(req.url)
+    if (!pathname.startsWith('/api/')) return error(404, 'ページが見つかりません。')
+    if ((req.method !== 'GET' || pathname === '/api/ws') && req.headers.get('Origin') !== origin) {
+      return error(403, 'このオリジンからは操作できません。')
+    }
+    const { Office } = ctx.exports as { Office: DurableObjectNamespace }
+    return Office.getByName(localDemo(env) ? 'demo' : 'main').fetch(req)
+  },
+} satisfies ExportedHandler<Env>
+
+export class Office extends DurableObject<Env> {
+  private room = new Room(this.ctx)
+  private store = this.room.store
+  private demo = localDemo(this.env)
+  private cookieKey = this.demo ? 'pixel-demo' : '__Host-pixel'
+
+  private session(user?: Profile) {
+    const data: Session = { user: user ?? null, demo: this.demo }
+    if (user && this.env.ICE_SERVERS) data.iceServers = JSON.parse(this.env.ICE_SERVERS)
+    return json(data)
+  }
+
+  private login(user: Profile, response: Response) {
+    const lifetime = this.demo ? day : sessionLifetime
+    const token = this.store.login(user.id, lifetime)
+    const secure = this.demo ? '' : '; Secure'
+    response.headers.append(
+      'Set-Cookie',
+      `${this.cookieKey}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${lifetime / 1000}${secure}`,
+    )
+    if (this.demo) {
+      response.headers.append(
+        'Set-Cookie',
+        `pixel-account=${user.id}; Path=/; HttpOnly; SameSite=Lax`,
+      )
+    }
+    this.ctx.waitUntil(this.ensureAlarm())
+    return response
+  }
+
+  private async ensureAlarm() {
+    if ((await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + day)
+  }
+
+  async alarm() {
+    this.store.cleanup(this.demo)
+    for (const { player, expires } of this.room.peers.values()) {
+      if (expires <= Date.now()) this.room.revoke(player.id)
+    }
+    if (
+      this.ctx.storage.sql
+        .exec('SELECT 1 FROM chat UNION ALL SELECT 1 FROM sessions LIMIT 1')
+        .toArray().length
+    ) {
+      await this.ctx.storage.setAlarm(Date.now() + day)
+    }
+  }
+
+  private async authenticate(req: Request, url: URL) {
+    if (this.demo) {
+      const user = this.store.demo(cookie(req, 'pixel-account'), url.searchParams.get('invite'))
+      return user ? this.login(user, redirect('/')) : redirect('/?denied=1')
+    }
+    if (!this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET || !this.env.ADMIN_EMAIL) {
+      return error(503, 'Google ログインの設定が必要です。')
+    }
+    if (url.pathname === '/api/login') return startGoogle(url.origin, this.env)
+    const identity = await googleIdentity(req, this.env).catch(() => undefined)
+    const user = identity && this.store.google(identity, this.env.ADMIN_EMAIL)
+    const response = redirect(
+      user ? '/' : '/?denied=1',
+      '__Host-oauth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0',
+    )
+    return user ? this.login(user, response) : response
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url)
+    const path = url.pathname
+    const method = req.method
+    if (method === 'GET' && (path === '/api/login' || path === '/api/callback')) {
+      return this.authenticate(req, url)
+    }
+
+    // Read the request before looking up the session. Subsequent authorization and SQL
+    // updates run together, so a concurrent removal cannot race the write.
+    let input: Partial<Profile> = {}
+    if (method === 'PATCH' || (method === 'POST' && path === '/api/members')) {
+      try {
+        const body = await readProfileBody(req)
+        if (body === null) return error(413, 'データが大きすぎます。')
+        input = JSON.parse(body)
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error()
+      } catch {
+        return error(400, '送信内容を確認してください。')
+      }
+    }
+
+    const token = cookie(req, this.cookieKey)
+    const session = this.store.session(token)
+    const user = session?.user
+    if (user) Object.assign(user, this.room.peers.get(user.id)?.player)
+    if (path === '/api/session' && method === 'GET') {
+      if (this.demo && !token && !cookie(req, 'pixel-account')) {
+        const created = this.store.demo('')!
+        return this.login(created, this.session(created))
+      }
+      return this.session(user)
+    }
+    if (path === '/api/logout' && method === 'POST') {
+      this.store.logout(token)
+      if (user && this.room.peers.get(user.id)?.token === token) this.room.revoke(user.id)
+      const response = json({ ok: true })
+      response.headers.append(
+        'Set-Cookie',
+        `${this.cookieKey}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${this.demo ? '' : '; Secure'}`,
+      )
+      return response
+    }
+    if (!session || !user) return error(401, 'ログインしてください。')
+
+    if (path === '/api/ws' && method === 'GET') {
+      if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
+        return error(426, 'WebSocket 接続が必要です。')
+      return this.room.connect(user, token, session.expires)
+    }
+    if (path === '/api/profile' && method === 'PATCH') {
+      if (input.settings !== undefined) {
+        if (!validSettings(input.settings)) return error(400, '設定値を確認してください。')
+        user.settings = input.settings
+      }
+      if (input.name !== undefined) {
+        if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 24) {
+          return error(400, '表示名は1〜24文字にしてください。')
+        }
+        user.name = input.name.trim()
+      }
+      if (input.avatar !== undefined) {
+        if (!validAvatar(input.avatar)) return error(400, 'アバターを確認してください。')
+        user.avatar = input.avatar
+        user.first = false
+      }
+      this.store.save(user)
+      if (input.name || input.avatar) this.room.updateProfile(user)
+      return json(user)
+    }
+
+    if (!user.admin) return error(403, '管理者のみ操作できます。')
+    if (path === '/api/members' && method === 'GET') return json(this.store.members())
+    if (path === '/api/members' && method === 'POST') {
+      const email = typeof input.email === 'string' && input.email.trim().toLowerCase()
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return error(400, 'メールアドレスを確認してください。')
+      }
+      const member = this.store.invite(email)
+      if (!member) return error(409, 'このメールアドレスは登録済みです。')
+      return json({ member, link: '/?invite=' + (this.demo ? member.id : '1') }, 201)
+    }
+    if (path.startsWith('/api/members/') && method === 'DELETE') {
+      const id = path.slice('/api/members/'.length)
+      if (!this.store.remove(id)) return error(404, '削除できるメンバーが見つかりません。')
+      this.room.revoke(id)
+      return json({ ok: true })
+    }
+    return error(404, 'ページが見つかりません。')
+  }
+
+  webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer) {
+    this.room.receive(socket, raw)
+  }
+  webSocketClose(socket: WebSocket) {
+    this.room.close(socket)
+  }
+  webSocketError(socket: WebSocket) {
+    this.room.close(socket)
+  }
+}

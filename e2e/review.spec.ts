@@ -1,0 +1,138 @@
+import { expect, test } from '@playwright/test'
+
+test('機器の許可待ちに切り替えた場合は最新の要求だけを使い、離席時には全て停止する', async ({
+  page,
+}) => {
+  await page.goto('/?ready')
+  await expect(page.getByRole('button', { name: 'オフィスに入る' })).toBeVisible()
+  const result = await page.evaluate(async (url) => {
+    const { OfficeMedia } = await import(url)
+    const pending: ((stream: MediaStream) => void)[] = []
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => pending.push(resolve))
+    const media = new OfficeMedia({ send() {}, change() {}, error() {} })
+    try {
+      const a = media.toggle('camera', 'a')
+      const b = media.switchDevice('camera', 'b')
+      if (pending.length !== 2) throw Error('Device switch ignored')
+      const capture = () => document.createElement('canvas').captureStream()
+      const first = capture(),
+        second = capture(),
+        last = capture()
+      pending[1](second)
+      await b
+      pending[0](first)
+      await a
+      const selected = media.preview === second
+      const c = media.switchDevice('camera', 'c')
+      media.stopDevices()
+      pending[2](last)
+      await c
+      return {
+        selected,
+        active: media.camera,
+        states: [first, second, last].map((s) => s.getTracks()[0].readyState),
+      }
+    } finally {
+      media.dispose()
+    }
+  }, '/src/media.ts')
+  expect(result).toEqual({ selected: true, active: false, states: ['ended', 'ended', 'ended'] })
+})
+
+test('連続保存で最後の画質とズーム、チャット、取得できない機器IDを維持する', async ({ page }) => {
+  const initial = await page.request.get('/api/session')
+  const session = await initial.json()
+  const settings = { ...session.user.settings, mic: 'saved-mic', camera: 'saved-camera' }
+  const origin = new URL(initial.url()).origin
+  await page.addInitScript(() => {
+    navigator.mediaDevices.enumerateDevices = async () => []
+  })
+  const saved = await page.request.patch('/api/profile', {
+    headers: { Origin: origin },
+    data: { settings },
+  })
+  expect(saved.ok()).toBeTruthy()
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('設定').click()
+  await page.locator('select[name=quality]').selectOption('low')
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/profile',
+    async (route) => {
+      const response = await route.fetch()
+      await gate
+      await route.fulfill({ response })
+    },
+    { times: 1 },
+  )
+  const request = page.waitForRequest('**/api/profile')
+  await button('保存').click()
+  await request
+  try {
+    await button('閉じる').click()
+    await button('設定').click()
+    await page.locator('select[name=quality]').selectOption('high')
+    await button('保存').click()
+    await button('閉じる').click()
+    await button('拡大').click()
+    await button('チャット').click()
+  } finally {
+    release()
+  }
+  await expect
+    .poll(async () => (await (await page.request.get('/api/session')).json()).user.settings)
+    .toMatchObject({
+      mic: 'saved-mic',
+      camera: 'saved-camera',
+      distance: settings.distance - 3,
+      quality: 'high',
+    })
+  await expect(page.locator('#compose')).toBeVisible()
+})
+
+test('入室の保存中にログアウトしても再入室しない', async ({ page }) => {
+  await page.goto('/?ready')
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/profile', async (route) => {
+    const response = await route.fetch()
+    await gate
+    await route.fulfill({ response })
+  })
+  const request = page.waitForRequest('**/api/profile')
+  await page.getByRole('button', { name: 'オフィスに入る' }).click()
+  await request
+  await page.getByRole('button', { name: 'ログアウト' }).click()
+  await expect(page.getByRole('link', { name: 'デモにログイン' })).toBeVisible()
+  const response = page.waitForResponse('**/api/profile')
+  release()
+  await (await response).finished()
+  await expect(page.getByRole('link', { name: 'デモにログイン' })).toBeVisible()
+  await expect(page.locator('#videos')).toHaveCount(0)
+})
+
+test('保存に失敗したら確定済みの画質に戻し、HTMLエラーでも再試行を案内する', async ({ page }) => {
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const quality = page.locator('select[name=quality]')
+  await button('設定').click()
+  const before = await quality.inputValue()
+  await quality.selectOption('low')
+  await page.route(
+    '**/api/profile',
+    (route) =>
+      route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad Gateway</h1>' }),
+    { times: 1 },
+  )
+  await button('保存').click()
+  await expect(page.locator('#notice')).toContainText('もう一度お試しください')
+  await button('閉じる').click()
+  await button('設定').click()
+  await expect(quality).toHaveValue(before)
+})

@@ -1,0 +1,458 @@
+import { distance, spatialAudio, wantsVideo } from './proximity'
+import type { Player } from './types'
+
+type Device = 'mic' | 'camera' | 'share'
+type Videos = { camera?: MediaStream; share?: MediaStream }
+type Options = {
+  send: (to: string, data: unknown) => void
+  change: () => void
+  error: (text: string) => void
+  iceServers?: RTCIceServer[]
+}
+
+const slots: Device[] = ['mic', 'camera', 'share']
+function liveVideo(stream?: MediaStream) {
+  const track = stream?.getVideoTracks()[0]
+  return track?.readyState === 'live' && !track.muted ? stream : undefined
+}
+
+const rates = [32000, 160000, 1200000]
+
+/**
+ * One connection per active pair. The lower ID always offers; the three
+ * transceivers are permanent so toggles don't require a new negotiation.
+ */
+class Link {
+  pc: RTCPeerConnection
+  session = ''
+  born = Date.now()
+  failedAt = 0
+  candidates: RTCIceCandidateInit[] = []
+  receiveQueue = Promise.resolve()
+  sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
+  received: Partial<Record<Device, MediaStream>> = {}
+  gain?: GainNode
+  pan?: StereoPannerNode
+  source?: MediaStreamAudioSourceNode
+  audio?: HTMLAudioElement
+  volume = 0
+  panning = 0
+
+  constructor(
+    readonly id: string,
+    readonly offerer: boolean,
+    private options: Options,
+    private refresh: () => void,
+  ) {
+    const pc = (this.pc = new RTCPeerConnection({ iceServers: options.iceServers ?? [] }))
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') this.failedAt = 0
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')
+        this.failedAt ||= Date.now()
+    }
+    pc.onicecandidate = ({ candidate }) => {
+      if (candidate) this.send({ candidate: candidate.toJSON() })
+    }
+    if (offerer) {
+      this.session = crypto.randomUUID()
+      for (const slot of slots)
+        pc.addTransceiver(slot === 'mic' ? 'audio' : 'video', { direction: 'sendrecv' })
+      this.receiveQueue = this.describe().catch(() => {
+        this.failedAt = Date.now()
+      })
+    }
+  }
+
+  private send(payload: Record<string, unknown>) {
+    if (this.pc.signalingState !== 'closed')
+      this.options.send(this.id, { session: this.session, ...payload })
+  }
+
+  private async addCandidate(candidate: RTCIceCandidateInit) {
+    try {
+      await this.pc.addIceCandidate(candidate)
+    } catch {
+      // Other candidates can still connect. Let connection state decide retries.
+    }
+  }
+
+  private async describe() {
+    await this.pc.setLocalDescription()
+    this.send({ description: this.pc.localDescription?.toJSON() })
+  }
+
+  // Trickle ICE and SDP arrive on the same ordered socket, but asynchronous
+  // description processing still needs serialization and a candidate queue.
+  receive(message: Record<string, unknown>) {
+    this.receiveQueue = this.receiveQueue
+      .then(async () => {
+        const pc = this.pc
+        if (pc.signalingState === 'closed') return
+        if (typeof message.session !== 'string' || !message.session) return
+        if (!this.session) this.session = message.session
+        if (message.session !== this.session) return
+        if (message.candidate) {
+          const candidate = message.candidate as RTCIceCandidateInit
+          if (pc.remoteDescription) await this.addCandidate(candidate)
+          else if (this.candidates.length < 64) this.candidates.push(candidate)
+          return
+        }
+        const description = message.description as RTCSessionDescriptionInit | undefined
+        if (
+          !description ||
+          description.type !== (this.offerer ? 'answer' : 'offer') ||
+          pc.remoteDescription
+        )
+          return
+        await pc.setRemoteDescription(description)
+        const channels = pc.getTransceivers()
+        if (channels.length !== 3) throw Error('Unexpected track count')
+        if (!this.offerer) {
+          for (const channel of channels) channel.direction = 'sendrecv'
+          await this.describe()
+        }
+        for (const candidate of this.candidates) await this.addCandidate(candidate)
+        this.candidates.length = 0
+        channels.forEach(({ sender, receiver }, i) => {
+          const { track } = receiver
+          this.received[slots[i]] = new MediaStream([track])
+          track.onended = track.onunmute = track.onmute = this.refresh
+          const params = sender.getParameters()
+          if (params.encodings?.length) {
+            params.encodings[0].maxBitrate = rates[i]
+            // Older engines can lack encoding controls. Capture size is also constrained.
+            void sender.setParameters(params).catch(() => {})
+          }
+        })
+        this.refresh()
+      })
+      .catch(() => {
+        this.failedAt ||= Date.now()
+      })
+  }
+
+  sync(tracks: (MediaStreamTrack | null)[]) {
+    if (!this.pc.remoteDescription || this.pc.signalingState !== 'stable') return
+    this.pc.getTransceivers().forEach(({ sender }, i) => {
+      const next = tracks[i]
+      if (this.sent.get(sender) === next) return
+      this.sent.set(sender, next)
+      void sender.replaceTrack(next).catch(() => {
+        // A failed detach must never continue sending outside the room.
+        this.close()
+      })
+    })
+  }
+
+  mix(ctx: AudioContext | undefined, volume: number, pan: number) {
+    if (!ctx || !this.received.mic) return
+    if (!this.source) {
+      // Chromium can stop pulling remote samples without a playing consumer.
+      this.audio = new Audio()
+      this.audio.muted = true
+      this.audio.srcObject = this.received.mic
+      void this.audio.play().catch(() => {})
+      this.source = ctx.createMediaStreamSource(this.received.mic)
+      this.gain = ctx.createGain()
+      this.gain.gain.value = 0
+      this.pan = ctx.createStereoPanner()
+      this.source.connect(this.gain).connect(this.pan).connect(ctx.destination)
+    }
+    if (volume !== this.volume) {
+      this.volume = volume
+      if (volume === 0) this.gain!.gain.setValueAtTime(0, ctx.currentTime)
+      else this.gain!.gain.setTargetAtTime(volume, ctx.currentTime, 0.035)
+    }
+    if (pan !== this.panning) {
+      this.panning = pan
+      this.pan!.pan.setTargetAtTime(pan, ctx.currentTime, 0.035)
+    }
+  }
+
+  close() {
+    this.pc.close()
+    this.source?.disconnect()
+    this.gain?.disconnect()
+    this.pan?.disconnect()
+    if (this.audio) this.audio.srcObject = null
+  }
+}
+
+export class OfficeMedia {
+  readonly streams = new Map<string, Videos>()
+  readonly speaking = new Set<string>()
+  private live: Partial<Record<Device, MediaStream>> = {}
+  private pending: Partial<Record<Device, symbol>> = {}
+  private peers = new Map<string, Link>()
+  private context?: AudioContext
+  private analyser?: AnalyserNode
+  private input?: MediaStreamAudioSourceNode
+  private samples = new Float32Array(512)
+  private self?: Player
+  private others: Player[] = []
+  private yaw = 0
+  private lastVoice = 0
+  private ticker: number
+  private stopped = false
+  private reportedAt = 0
+  private retryAfter = 0
+
+  constructor(private options: Options) {
+    let ticks = 0
+    this.ticker = window.setInterval(() => {
+      if (!this.self) return
+      if (++ticks % 10 === 0) this.refresh()
+      if (this.mic && this.level > 0.09) this.lastVoice = Date.now()
+      const active = this.mic && this.self.presence === 'ok' && Date.now() - this.lastVoice < 400
+      if (active !== this.speaking.has(this.self.id)) {
+        if (active) this.speaking.add(this.self.id)
+        else this.speaking.delete(this.self.id)
+        this.options.change()
+      }
+    }, 100)
+  }
+
+  get mic() {
+    return !!this.live.mic
+  }
+  get camera() {
+    return !!this.live.camera
+  }
+  get share() {
+    return !!this.live.share
+  }
+  get preview() {
+    return this.live.camera
+  }
+  get screen() {
+    return this.live.share
+  }
+  get level() {
+    if (!this.analyser) return 0
+    this.analyser.getFloatTimeDomainData(this.samples)
+    let sum = 0
+    for (const n of this.samples) sum += n * n
+    return Math.min(1, 6 * Math.sqrt(sum / this.samples.length))
+  }
+
+  // Invoke in a click/key handler to satisfy WebKit's autoplay policy.
+  resume() {
+    if (this.stopped || !window.AudioContext) return
+    this.context ??= new AudioContext({ latencyHint: 'interactive' })
+    if (this.context.state !== 'running') void this.context.resume().catch(() => {})
+    this.refresh()
+  }
+
+  async toggle(kind: Device, deviceId?: string) {
+    if (this.live[kind] || this.pending[kind]) this.set(kind)
+    else await this.open(kind, deviceId)
+  }
+
+  stopDevices() {
+    for (const kind of slots) if (this.live[kind] || this.pending[kind]) this.set(kind)
+  }
+
+  async switchDevice(kind: 'mic' | 'camera', deviceId: string) {
+    if (this.live[kind] || this.pending[kind]) await this.open(kind, deviceId)
+  }
+
+  private async open(kind: Device, deviceId?: string) {
+    if (this.stopped) return
+    this.resume()
+    const key = (this.pending[kind] = Symbol())
+    try {
+      const devices = navigator.mediaDevices
+      if (!devices || (kind === 'share' && !devices.getDisplayMedia)) {
+        this.options.error('このブラウザまたは接続では利用できません。HTTPS で開いてください。')
+        return
+      }
+      const id = deviceId ? { ideal: deviceId } : undefined
+      const stream =
+        kind === 'share'
+          ? await devices.getDisplayMedia({
+              video: { width: { max: 1600 }, height: { max: 900 }, frameRate: { max: 10 } },
+              audio: false,
+            })
+          : await devices.getUserMedia(
+              kind === 'mic'
+                ? {
+                    audio: {
+                      deviceId: id,
+                      echoCancellation: true,
+                      noiseSuppression: true,
+                      channelCount: 1,
+                    },
+                  }
+                : {
+                    video: {
+                      deviceId: id,
+                      width: { ideal: 320, max: 480 },
+                      height: { ideal: 180, max: 270 },
+                      frameRate: { max: 15 },
+                    },
+                  },
+            )
+      if (this.pending[kind] !== key || this.stopped) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
+      this.set(kind, stream)
+    } catch {
+      if (this.pending[kind] === key)
+        this.options.error(
+          { mic: 'マイク', camera: 'カメラ', share: '画面共有' }[kind] +
+            'を開始できません。機器とブラウザの許可を確認してください。',
+        )
+    } finally {
+      if (this.pending[kind] === key) delete this.pending[kind]
+    }
+  }
+
+  private set(kind: Device, stream?: MediaStream) {
+    delete this.pending[kind]
+    this.live[kind]?.getTracks().forEach((track) => track.stop())
+    this.live[kind] = stream
+    if (stream)
+      stream.getTracks()[0].onended = () => {
+        if (this.live[kind] === stream) this.set(kind)
+      }
+    if (kind === 'mic') {
+      this.lastVoice = 0
+      if (this.self) this.speaking.delete(this.self.id)
+      this.input?.disconnect()
+      this.input = this.analyser = undefined
+      if (stream && this.context) {
+        this.input = this.context.createMediaStreamSource(stream)
+        this.analyser = this.context.createAnalyser()
+        this.analyser.fftSize = this.samples.length
+        this.input.connect(this.analyser)
+      }
+    }
+    this.options.change()
+    this.refresh()
+  }
+
+  update(self: Player, others: Player[], yaw: number) {
+    this.self = self
+    this.others = others
+    this.yaw = yaw
+    this.refresh()
+  }
+
+  receive(from: string, data: unknown) {
+    const peer = this.peers.get(from)
+    if (!peer || !data || typeof data !== 'object') return
+    const message = data as Record<string, unknown>
+    if (!peer.offerer && peer.session && message.session !== peer.session && message.description) {
+      peer.close()
+      this.refresh()
+    }
+    this.peers.get(from)?.receive(message)
+  }
+
+  private refresh = () => {
+    if (!this.self || this.stopped) return
+    const self = { ...this.self, audio: this.mic, video: this.camera, share: this.share }
+    const people = [self, ...this.others]
+    let changed = false
+    const stale = new Set(this.peers.keys())
+    if (self.presence === 'ok')
+      for (const other of this.others) {
+        const id = other.id
+        if (id === self.id || other.presence !== 'ok') continue
+        let peer = this.peers.get(id)
+        const d = distance(self, other)
+        if (d >= (peer ? 8.5 : 8)) continue
+        if (!(self.audio || self.video || self.share || other.audio || other.video || other.share))
+          continue
+        const inside = d < 8
+        const sendCamera = wantsVideo(other, people, self, 'video')
+        const sendScreen = wantsVideo(other, people, self, 'share')
+        const receiveCamera = wantsVideo(self, people, other, 'video')
+        const receiveScreen = wantsVideo(self, people, other, 'share')
+        // Do not allocate idle ICE/TURN connections between two cameras
+        // when neither has a subscription. Preserve existing links in the
+        // half-metre outer band but remove every track immediately.
+        if (
+          inside &&
+          !(self.audio || other.audio || sendCamera || sendScreen || receiveCamera || receiveScreen)
+        )
+          continue
+        if (
+          peer &&
+          (peer.pc.signalingState === 'closed' ||
+            (peer.failedAt && Date.now() - peer.failedAt > 3000) ||
+            (!peer.failedAt &&
+              peer.pc.connectionState !== 'connected' &&
+              Date.now() - peer.born > 12000))
+        ) {
+          if (Date.now() - this.reportedAt > 60000 && peer.pc.signalingState !== 'closed') {
+            this.reportedAt = Date.now()
+            this.options.error(
+              '通話の再接続中です。接続できない場合はネットワークや TURN 設定を確認してください。',
+            )
+          }
+          peer.close()
+          peer = undefined
+        }
+        if (!peer) {
+          this.peers.delete(id)
+          if (Date.now() < this.retryAfter) continue
+          try {
+            peer = new Link(id, self.id < id, this.options, this.refresh)
+          } catch {
+            // An unsupported browser or invalid ICE settings must not break
+            // roster updates and chat for the entire floor.
+            this.options.error('通話を開始できません。ブラウザと ICE 設定を確認してください。')
+            this.retryAfter = Date.now() + 30000
+            continue
+          }
+          this.peers.set(id, peer)
+        }
+        stale.delete(id)
+        const { gain, pan } = spatialAudio(other.x - self.x, other.z - self.z, this.yaw)
+        peer.mix(this.context, other.audio ? gain : 0, pan)
+        peer.sync([
+          (inside && this.live.mic?.getAudioTracks()[0]) || null,
+          (sendCamera && this.live.camera?.getVideoTracks()[0]) || null,
+          (sendScreen && this.live.share?.getVideoTracks()[0]) || null,
+        ])
+        const camera = receiveCamera ? liveVideo(peer.received.camera) : undefined
+        const share = receiveScreen ? liveVideo(peer.received.share) : undefined
+        const previous = this.streams.get(id)
+        if (camera !== previous?.camera || share !== previous?.share) {
+          if (camera || share) this.streams.set(id, { camera, share })
+          else this.streams.delete(id)
+          changed = true
+        }
+      }
+    for (const id of stale) {
+      this.peers.get(id)?.close()
+      this.peers.delete(id)
+      if (this.streams.delete(id)) changed = true
+    }
+    if (changed) this.options.change()
+  }
+
+  leave() {
+    this.self = undefined
+    this.others = []
+    for (const peer of this.peers.values()) peer.close()
+    this.peers.clear()
+    this.streams.clear()
+    this.speaking.clear()
+    this.pending = {}
+  }
+
+  dispose() {
+    if (this.stopped) return
+    this.stopped = true
+    this.leave()
+    clearInterval(this.ticker)
+    for (const stream of Object.values(this.live))
+      stream?.getTracks().forEach((track) => track.stop())
+    this.live = {}
+    this.input?.disconnect()
+    if (this.context && this.context.state !== 'closed') void this.context.close()
+  }
+}
