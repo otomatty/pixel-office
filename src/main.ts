@@ -26,6 +26,7 @@ import { supportsFloor, unavailable } from './readiness'
 import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
+import { distance, outgoingTo } from './proximity'
 import { canWalk } from './layout'
 import { demoTeam } from './demo'
 import { loadAvatars } from './avatar'
@@ -217,6 +218,7 @@ function prepare() {
 function hud() {
   ui.innerHTML = `
   <div class="top-left surface">${brand}<span class="link-state" role="status" title="接続中"><i></i><i></i><i></i><i></i></span></div>
+  <button id="audience" data-action="members" class="surface" hidden>${icon(Users, 16)} <span></span></button>
   <div class="top-right group">
     ${action('members', 'メンバー', icon(Users, 22) + '<b id="count">1</b>', 'key members-key')}
     ${action('settings', '設定', icon(Cog, 23))}
@@ -436,6 +438,46 @@ function roster() {
 }
 function mix() {
   if (socket?.connected) media.update(me, [...others.values()], me.settings.yaw)
+  updateAudience()
+}
+function updateAudience() {
+  if (!view) return
+  const button = $('#audience')
+  const sending = !!socket?.connected && me.presence === 'ok' && (me.audio || me.video || me.share)
+  button.hidden = !sending
+  const listing = panel.dataset.page === 'members'
+  if (!sending && !listing) return
+  let count = 0
+  for (const player of others.values()) {
+    const sent = sending ? outgoingTo(me, player, team) : undefined
+    const labels = []
+    if (sent?.audio) labels.push('音声')
+    if (sent?.video) labels.push('カメラ')
+    if (sent?.share) labels.push('画面')
+    if (labels.length) count++
+    if (!listing) continue
+    const info = document.getElementById('range-' + player.id)
+    if (!info) continue
+    const metres = distance(me, player)
+    const available = me.presence === 'ok' && player.presence === 'ok'
+    const status = labels.length
+      ? labels.join('・') + 'の配信対象'
+      : !available
+        ? '通話停止中'
+        : metres >= 8
+          ? '通話範囲外'
+          : sending
+            ? '配信対象外'
+            : '通話範囲内'
+    const text = (Math.floor(metres * 10) / 10).toFixed(1) + ' m ・ ' + status
+    if (info.textContent !== text) info.textContent = text
+    info.classList.toggle('receiving', !!labels.length)
+  }
+  if (sending) {
+    const label = '配信対象 ' + count + '人'
+    const span = $('span', button)
+    if (span.textContent !== label) span.textContent = label
+  }
 }
 function flags() {
   return {
@@ -476,8 +518,10 @@ function mediaChanged() {
     btn.innerHTML = icon(image, 24)
     btn.classList.toggle('active', on)
   }
-  if (view) renderVideos()
-  else if ($('#preview')) {
+  if (view) {
+    renderVideos()
+    updateAudience()
+  } else if ($('#preview')) {
     $('#preview').replaceChildren(...(media.preview ? [video(media.preview)] : []))
     void loadDevices(me.settings, ui)
   }
@@ -604,10 +648,27 @@ function presencePopup() {
       .join('') + '<p>集中中・離席では通話とノックが止まります</p>'
 }
 function members(id?: string) {
-  openPanel('members', 'メンバー', '<div id="people"></div>')
+  openPanel(
+    'members',
+    'メンバー',
+    `
+    <input type="search" id="find-person" placeholder="名前で検索" aria-label="名前で検索">
+    <p>通話範囲は「話しかけてOK」の人同士で8 m 未満です。配信対象は距離と在席状況から決まり、実際の受信状況とは異なる場合があります。</p>
+    <div id="people"></div><p id="no-match" hidden>該当するメンバーはいません</p>`,
+  )
+  $('#find-person').oninput = filterMembers
   if (id) panel.dataset.selected = id
   else delete panel.dataset.selected
   updateMembers()
+}
+function filterMembers() {
+  const query = $<HTMLInputElement>('#find-person').value.trim().toLowerCase()
+  let count = 0
+  for (const row of document.querySelectorAll<HTMLElement>('#people .person')) {
+    row.hidden = !row.dataset.name?.includes(query)
+    if (!row.hidden) count++
+  }
+  $('#no-match').hidden = count > 0
 }
 function updateMembers() {
   if (panel.dataset.page !== 'members') return
@@ -616,6 +677,7 @@ function updateMembers() {
   list.replaceChildren()
   for (const p of [...team].sort((a, b) => Number(b.id === selected) - Number(a.id === selected))) {
     const row = document.createElement('div')
+    row.dataset.name = p.name.toLowerCase()
     row.className = 'person' + (p.id === selected ? ' chosen' : '')
     row.innerHTML =
       portrait(p.avatar) +
@@ -625,6 +687,12 @@ function updateMembers() {
       badge(p.presence) +
       '</div>'
     if (p !== me) {
+      if (others.has(p.id)) {
+        const info = document.createElement('small')
+        info.className = 'range'
+        info.id = 'range-' + p.id
+        $('.grow', row).append(info)
+      }
       row.insertAdjacentHTML(
         'beforeend',
         action('knock', 'ノック', icon(BellRing, 16) + ' ノック', 'btn small'),
@@ -641,6 +709,8 @@ function updateMembers() {
     }
     list.append(row)
   }
+  filterMembers()
+  updateAudience()
   if (demo && !others.size)
     list.insertAdjacentHTML(
       'beforeend',

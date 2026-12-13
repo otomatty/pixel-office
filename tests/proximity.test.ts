@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { spatialAudio, wantsVideo } from '../src/proximity'
+import { outgoingTo, spatialAudio, wantsVideo } from '../src/proximity'
 
 test('音声は3mまで等倍、8mで無音になる', () => {
   expect(spatialAudio(0, 0, 0)).toEqual({ gain: 1, pan: 0 })
@@ -58,4 +58,33 @@ test('50人が同じ位置にいても名簿の順に左右されず4人に絞�
     const selected = group.filter((peer) => wantsVideo(me, reversed, peer, 'video'))
     expect(selected).toEqual(expected)
   }
+})
+
+test('配信対象は距離、集中中、カメラの購読上限を各メディアごとに反映する', () => {
+  const sender = {
+    id: 'speaker',
+    x: 5,
+    z: 0,
+    presence: 'ok' as const,
+    audio: true,
+    video: true,
+    share: true,
+  }
+  const viewer = { ...sender, id: 'viewer', x: 0, audio: false, video: false, share: false }
+  const people = [
+    sender,
+    viewer,
+    ...[1, 2, 3, 4].map((x) => ({ ...sender, id: String(x), x, share: false })),
+  ]
+  expect(outgoingTo(sender, viewer, people)).toEqual({ audio: true, video: false, share: true })
+  expect(outgoingTo(sender, viewer, people.slice(0, 5))).toEqual({
+    audio: true,
+    video: true,
+    share: true,
+  })
+  const off = { audio: false, video: false, share: false }
+  expect(outgoingTo(sender, { ...viewer, x: -3 }, people)).toEqual(off)
+  expect(outgoingTo(sender, { ...viewer, presence: 'focus' }, people)).toEqual(off)
+  expect(outgoingTo({ ...sender, presence: 'away' }, viewer, people)).toEqual(off)
+  expect(outgoingTo(sender, sender, people)).toEqual(off)
 })

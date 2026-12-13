@@ -1,4 +1,4 @@
-import { distance, spatialAudio, wantsVideo } from './proximity'
+import { distance, outgoingTo, spatialAudio, wantsVideo } from './proximity'
 import type { Player } from './types'
 
 import { deviceError, unavailable, type Device } from './readiness'
@@ -417,8 +417,7 @@ export class OfficeMedia {
         if (!(self.audio || self.video || self.share || other.audio || other.video || other.share))
           continue
         const inside = d < 8
-        const sendCamera = wantsVideo(other, people, self, 'video')
-        const sendScreen = wantsVideo(other, people, self, 'share')
+        const outgoing = outgoingTo(self, other, people)
         const receiveCamera = wantsVideo(self, people, other, 'video')
         const receiveScreen = wantsVideo(self, people, other, 'share')
         // Do not allocate idle ICE/TURN connections between two cameras
@@ -426,7 +425,14 @@ export class OfficeMedia {
         // half-metre outer band but remove every track immediately.
         if (
           inside &&
-          !(self.audio || other.audio || sendCamera || sendScreen || receiveCamera || receiveScreen)
+          !(
+            self.audio ||
+            other.audio ||
+            outgoing.video ||
+            outgoing.share ||
+            receiveCamera ||
+            receiveScreen
+          )
         )
           continue
         if (
@@ -464,9 +470,9 @@ export class OfficeMedia {
         const { gain, pan } = spatialAudio(other.x - self.x, other.z - self.z, this.yaw)
         peer.mix(this.context, other.audio ? gain : 0, pan)
         peer.sync([
-          (inside && this.live.mic?.getAudioTracks()[0]) || null,
-          (sendCamera && this.live.camera?.getVideoTracks()[0]) || null,
-          (sendScreen && this.live.share?.getVideoTracks()[0]) || null,
+          (outgoing.audio && this.live.mic?.getAudioTracks()[0]) || null,
+          (outgoing.video && this.live.camera?.getVideoTracks()[0]) || null,
+          (outgoing.share && this.live.share?.getVideoTracks()[0]) || null,
         ])
         const camera = receiveCamera ? liveVideo(peer.received.camera) : undefined
         const share = receiveScreen ? liveVideo(peer.received.share) : undefined

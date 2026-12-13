@@ -973,3 +973,34 @@ article.pending button + button {
 .device-check meter {
   min-width: 30px;
 }
+#audience {
+  left: 50%;
+  top: var(--edge);
+  transform: translateX(-50%);
+  padding: 8px 14px 12px;
+  color: #135c49;
+  background: #d8ffea;
+  white-space: nowrap;
+}
+#audience:hover {
+  background: #bcf6d7;
+}
+.range {
+  display: block;
+  color: #65647a;
+  font-size: 11px;
+  margin-top: 3px;
+}
+.range.receiving {
+  color: #116849;
+}
+@media (max-width: 730px) {
+  #audience {
+    top: calc(var(--edge) + 52px);
+    font-size: 12px;
+    padding: 4px 10px 8px;
+  }
+  #ui:has(#audience:not([hidden])) #videos {
+    top: calc(var(--edge) + 95px);
+  }
+}
