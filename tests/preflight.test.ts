@@ -16,6 +16,7 @@ test('本番設定の検証は機密値を返さず、TURN 未設定でも直接
     { GOOGLE_CLIENT_SECRET: '  ' },
     { ADMIN_EMAIL: 'invalid' },
     { ICE_SERVERS: 'not-json' },
+    { ICE_SERVERS: JSON.stringify([{ urls: 'stun:example.org:abc' }]) },
     { ICE_SERVERS: [{}] },
     { LOCAL_DEMO: 'enabled' },
     { VITE_TOKEN: 'mock-value-never-print' },

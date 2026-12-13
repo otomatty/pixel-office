@@ -155,10 +155,12 @@ await office(settings, async (api) => {
   assert.equal((await api('logout', admin, 'POST')).status, 200)
   assert.equal((await session(admin)).user, null)
 })
-await office({ ...settings, ICE_SERVERS: 'invalid' }, async (api) => {
-  const session = await (await api('session', await login(api, owner))).json()
-  assert(session.user.admin && session.iceInvalid && !session.iceServers)
-})
+for (const ICE_SERVERS of ['invalid', '[{"urls":"stun:example.org:abc"}]']) {
+  await office({ ...settings, ICE_SERVERS }, async (api) => {
+    const session = await (await api('session', await login(api, owner))).json()
+    assert(session.user.admin && session.iceInvalid && !session.iceServers)
+  })
+}
 console.log(
   'Production Worker verified: demo disabled, OAuth, invitations, revocation, logout and ICE fallback.',
 )
