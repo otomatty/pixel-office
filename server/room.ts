@@ -252,16 +252,29 @@ export class Room {
           this.broadcast({ type: 'reaction', from, emoji: event.emoji })
         }
         return
-      case 'knock':
+      case 'knock': {
+        const other = this.peers.get(event.to)
+        if (
+          !other ||
+          other === peer ||
+          other.socket.readyState !== WebSocket.OPEN ||
+          other.player.presence !== 'ok' ||
+          player.presence !== 'ok'
+        )
+          return send(socket, {
+            type: 'error',
+            message: '今はノックできません。在席状況を確認してください。',
+          })
+        if (now - peer.knocked < 3000)
+          return send(socket, { type: 'error', message: 'ノックは3秒以上あけてください。' })
+        peer.knocked = now
+        persist(peer)
+        send(other.socket, { type: 'knock', from })
+        return send(socket, { type: 'knockSent', to: other.player.id })
+      }
       case 'signal': {
         const other = this.peers.get(event.to)
         if (!other || other === peer || other.player.presence !== 'ok') return
-        if (event.type === 'knock') {
-          if (player.presence !== 'ok' || now - peer.knocked < 3000) return
-          peer.knocked = now
-          persist(peer)
-          return send(other.socket, { type: 'knock', from })
-        }
         if (
           player.presence === 'ok' &&
           Math.hypot(player.x - other.player.x, player.z - other.player.z) <= 8.5

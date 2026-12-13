@@ -66,6 +66,7 @@ export type ServerEvent =
   | { type: 'signal'; from: string; data: unknown }
   | { type: 'chat'; message: Chat }
   | { type: 'knock'; from: string }
+  | { type: 'knockSent'; to: string }
   | { type: 'error'; message: string; chatId?: string }
   | { type: 'pong' }
 export const defaultAvatar: Avatar = { base: 0, body: 0, hair: 0, face: 0, top: 0, bottom: 0 }

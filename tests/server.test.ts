@@ -212,11 +212,13 @@ test('profile size limit counts streamed bytes and cancels oversized bodies', as
 
 test('knocks require both members to be available and rejected knocks consume no cooldown', () => {
   const received: string[] = []
+  const replies: string[] = []
   const sockets = ['sender', 'recipient'].map((id) => ({
     id,
     readyState: WebSocket.OPEN,
     send(value: string) {
-      received.push(value)
+      if (id === 'recipient') received.push(value)
+      else replies.push(value)
     },
     serializeAttachment() {},
     deserializeAttachment() {
@@ -240,7 +242,15 @@ test('knocks require both members to be available and rejected knocks consume no
     member.player.presence = 'ok'
   }
   expect(received).toHaveLength(0)
+  expect(replies).toHaveLength(4)
+  expect(replies.every((message) => JSON.parse(message).type === 'error')).toBe(true)
   knock()
+  expect(JSON.parse(replies.at(-1)!)).toEqual({ type: 'knockSent', to: 'recipient' })
+  knock()
+  expect(JSON.parse(replies.at(-1)!)).toMatchObject({
+    type: 'error',
+    message: expect.stringContaining('3秒'),
+  })
   expect(received.map((message) => JSON.parse(message))).toEqual([
     { type: 'knock', from: 'sender' },
   ])

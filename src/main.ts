@@ -79,6 +79,7 @@ let firstJoin = true
 let entering = false
 let generation = 0
 let loggingOut = false
+let knock: { from: string; dismiss: () => void } | undefined
 
 function welcome(title: string, body: string) {
   ui.innerHTML = `<section class="welcome surface">${brand}<h1>${title}</h1>${body}</section>`
@@ -299,7 +300,7 @@ function stop() {
   view?.dispose()
   view = undefined
   world.replaceChildren()
-  $('#knocks').replaceChildren()
+  knock?.dismiss()
   others.clear()
   chat?.dispose()
   chat = undefined
@@ -320,6 +321,7 @@ function lost(code: number) {
     )
     return
   }
+  knock?.dismiss()
   chat?.disconnected()
   view?.releaseSeat()
   if (media.share) tip('接続が切れたため画面共有を停止しました。')
@@ -376,6 +378,7 @@ function receive(event: ServerEvent) {
       roster()
       break
     case 'leave':
+      if (knock?.from === event.id) knock.dismiss()
       others.delete(event.id)
       roster()
       break
@@ -388,6 +391,7 @@ function receive(event: ServerEvent) {
       if (!player) return
       const nearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
       Object.assign(player, event.patch)
+      if (knock?.from === player.id && player.presence !== 'ok') knock.dismiss()
       // Merge concurrent position packets before updating 3D and audio. Media
       // switches and crossing the audible boundary still take effect immediately.
       const urgent =
@@ -412,6 +416,11 @@ function receive(event: ServerEvent) {
     case 'knock':
       incomingKnock(event.from)
       break
+    case 'knockSent': {
+      const recipient = others.get(event.to)
+      tip(recipient ? recipient.name + ' さんをノックしました' : 'ノックを送信しました')
+      break
+    }
     case 'reaction':
       view?.react(event.from, event.emoji)
       break
@@ -627,7 +636,7 @@ function setPresence(presence: Presence) {
   me.presence = presence
   if (presence !== 'ok') {
     media.stopDevices()
-    $('#knocks').replaceChildren()
+    knock?.dismiss()
   }
   socket?.send({ type: 'update', patch: { presence } })
   if (view) {
@@ -709,7 +718,7 @@ function updateMembers() {
         if (p.id.startsWith('demo-')) {
           view?.react(p.id, '👋')
           tip('デモメンバーが手を振りました')
-        } else if (transmit({ type: 'knock', to: p.id })) tip(p.name + ' さんをノックしました')
+        } else transmit({ type: 'knock', to: p.id })
         closePanel()
       }
     }
@@ -726,38 +735,66 @@ function updateMembers() {
 function incomingKnock(id: string) {
   const p = others.get(id)
   if (!p || p.presence !== 'ok' || me.presence !== 'ok') return
+  knock?.dismiss()
   const text = p.name + ' さんが呼んでいます'
+  const title = document.title
+  const deadline = Date.now() + 30000
+  let notification: Notification | undefined
+  if (document.hidden) document.title = 'ノックが届きました ｜ ' + title
   if (document.hidden && window.Notification?.permission === 'granted') {
     try {
-      new Notification('pixel-office', { body: text, tag: 'knock' }).onclick = () => window.focus()
+      notification = new Notification('pixel-office', { body: text, tag: 'knock' })
+      notification.onclick = () => window.focus()
     } catch {}
   }
   const box = $('#knocks')
   box.innerHTML =
-    '<div class="surface knock">' +
+    '<div class="surface knock" role="status">' +
     icon(BellRing) +
     escape(text) +
     action('go', '行く', '行く', 'btn small primary') +
     action('later', 'あとで', 'あとで', 'btn small') +
     '</div>'
-  const knock = box.firstElementChild!
-  setTimeout(() => knock.remove(), 30000)
-  $('[data-action=later]').onclick = () => knock.remove()
-  $('[data-action=go]').onclick = () => {
-    knock.remove()
+  function clearNotice() {
+    notification?.close()
+    notification = undefined
+    document.title = title
+  }
+  function onVisibility() {
+    if (Date.now() >= deadline) dismiss()
+    else if (!document.hidden) clearNotice()
+  }
+  function dismiss() {
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', onVisibility)
+    clearNotice()
+    box.replaceChildren()
+    knock = undefined
+  }
+  const timer = window.setTimeout(dismiss, 30000)
+  knock = { from: id, dismiss }
+  document.addEventListener('visibilitychange', onVisibility)
+  $('[data-action=later]', box).onclick = dismiss
+  $('[data-action=go]', box).onclick = () => {
+    dismiss()
+    if (Date.now() >= deadline) return tip('ノックの有効時間が過ぎました')
     const target = others.get(id)
     if (!target) return tip('相手は退出しました')
     if (target.presence !== 'ok') return tip('相手は応答できません')
-    for (let i = 0; i < 12; i++) {
-      const x = target.x + 1.25 * Math.cos((i * Math.PI) / 6),
-        z = target.z + 1.25 * Math.sin((i * Math.PI) / 6)
-      if (!canWalk(x, z)) continue
-      view?.relocate(x, z)
-      transmit({ type: 'update', patch: { x, z } })
-      view?.sync(team)
-      mix()
-      return
+    for (const radius of [1.25, 2, 2.75]) {
+      for (let i = 0; i < 12; i++) {
+        const x = target.x + radius * Math.cos((i * Math.PI) / 6),
+          z = target.z + radius * Math.sin((i * Math.PI) / 6)
+        if (!canWalk(x, z) || team.some((p) => p !== me && Math.hypot(p.x - x, p.z - z) < 1.1))
+          continue
+        view?.relocate(x, z)
+        transmit({ type: 'update', patch: { x, z } })
+        view?.sync(team)
+        mix()
+        return
+      }
     }
+    tip('相手の近くに移動できる場所がありません')
   }
 }
 async function dispatch(id: string) {

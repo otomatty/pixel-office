@@ -52,6 +52,7 @@ test('別のブラウザに移動・ノック・在席状況・チャットが�
 
     await colleague(page).click()
     await button(page, 'ノック').click()
+    await expect(page.locator('#notice')).toHaveText(other.name + ' さんをノックしました')
     await button(peer, 'あとで').click()
     await page.keyboard.press('Escape')
     await button(page, '在席状況').click()
