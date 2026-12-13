@@ -53,3 +53,71 @@ test('機器の許可が得られなくても入室はでき、ブラウザの�
   await expect(page.locator('.link-state.live')).toBeVisible()
   await expect(page.getByRole('button', { name: 'カメラをオン' })).toBeVisible()
 })
+
+test('ログアウト通信の完了前にカメラを止め、失敗時は再試行できる', async ({ page }) => {
+  await page.goto('/?ready')
+  await page.getByRole('button', { name: 'カメラをオン' }).click()
+  const video = page.locator('#preview video')
+  await expect(video).toBeVisible()
+  const track = await video.evaluateHandle(
+    (el) => ((el as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()[0],
+  )
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/logout',
+    async (route) => {
+      await gate
+      await route.abort()
+    },
+    { times: 1 },
+  )
+  try {
+    await page.getByRole('button', { name: 'ログアウト' }).click()
+    await expect(page.getByText('ログアウトしています…')).toBeVisible()
+    expect(await track.evaluate((t) => t.readyState)).toBe('ended')
+    await expect(video).toHaveCount(0)
+  } finally {
+    release()
+    await track.dispose()
+  }
+  await expect(page.getByText('ログアウトを確認できませんでした')).toBeVisible()
+  await page.getByRole('button', { name: 'もう一度ログアウト' }).click()
+  await expect(page.getByRole('link', { name: 'デモにログイン' })).toBeVisible()
+  expect((await (await page.request.get('/api/session')).json()).user).toBeNull()
+})
+
+test('ログアウト後にアバター保存の応答が届いても入室画面を開き直さない', async ({ page }) => {
+  await page.goto('/?ready')
+  await page.getByRole('button', { name: '見た目を変更' }).click()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let saved!: () => void
+  const sent = new Promise<void>((resolve) => {
+    saved = resolve
+  })
+  await page.route('**/api/profile', async (route) => {
+    const response = await route.fetch()
+    saved()
+    await gate
+    await route.fulfill({ response })
+  })
+  const login = page.getByRole('link', { name: 'デモにログイン' })
+  const received = page.waitForResponse('**/api/profile')
+  try {
+    await page.getByRole('button', { name: '保存' }).click()
+    await sent
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'ログアウト' }).click()
+    await expect(login).toBeVisible()
+  } finally {
+    release()
+  }
+  await (await received).finished()
+  await expect(login).toBeVisible()
+  await expect(page.locator('#preview')).toHaveCount(0)
+})

@@ -110,6 +110,7 @@ export async function api<T>(url: string, method = 'GET', data?: unknown): Promi
   const response = await fetch('/api/' + url, {
     method,
     headers,
+    signal: url === 'logout' ? AbortSignal.timeout(12000) : undefined,
     body: data ? JSON.stringify(data) : undefined,
   })
   if (!response.ok) {

@@ -148,9 +148,19 @@ async function start() {
   bindAccount(me.id, () => lost(4001))
   confirmedSettings = { ...me.settings }
   if (!supportsFloor()) return floorUnavailable()
-  if (me.first) editAvatar(me, prepare)
+  if (me.first) openAvatar()
   else if (demo && !query.has('ready')) await enter()
   else prepare()
+}
+function openAvatar() {
+  const session = generation
+  editAvatar(me, () => {
+    if (session !== generation) return
+    if (view) {
+      profile()
+      roster()
+    } else prepare()
+  })
 }
 function floorUnavailable() {
   welcome(
@@ -823,12 +833,7 @@ async function dispatch(id: string) {
       await admin()
       break
     case 'avatar':
-      editAvatar(me, () => {
-        if (view) {
-          profile()
-          roster()
-        } else prepare()
-      })
+      openAvatar()
       break
     case 'enter':
       media.resume()
@@ -851,18 +856,29 @@ async function dispatch(id: string) {
       initMedia()
       prepare()
       break
-    case 'logout':
+    case 'logout': {
       if (loggingOut) return
       loggingOut = true
-      generation++
+      // End capture and clear private content immediately, including offline.
+      stop()
+      const session = generation
+      tip('')
+      welcome('ログアウトしています…', '')
       try {
         await api('logout', 'POST')
-        stop()
-        login()
+        if (session === generation) login()
+      } catch {
+        if (session === generation)
+          welcome(
+            'ログアウトを確認できませんでした',
+            '<p>このタブの通話と画面共有は停止しました。ログイン状態が残っている可能性があります。接続を確認して、もう一度ログアウトしてください。</p>' +
+              action('logout', 'もう一度ログアウト', 'もう一度ログアウト', 'btn primary full'),
+          )
       } finally {
         loggingOut = false
       }
       break
+    }
     case 'notifications':
       if (!window.Notification) return tip('このブラウザでは通知が使えません')
       tip(
