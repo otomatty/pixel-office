@@ -11,10 +11,10 @@ import { readProfileBody, sanitizePatch, validAvatar, validSettings } from '../s
 import { googleIdentity, startGoogle } from '../server/google'
 
 // Exercise the actual SQLite queries using the synchronous subset of the Workers SQL API.
-function database() {
+function sqlStorage() {
   const db = new Database(':memory:')
   db.exec('PRAGMA foreign_keys=ON')
-  return new Store({
+  return {
     exec(statement: string, ...args: string[]) {
       if (statement.includes('CREATE TABLE')) return db.exec(statement)
       const rows = db.query(statement).all(...args)
@@ -26,7 +26,11 @@ function database() {
         },
       }
     },
-  } as unknown as SqlStorage)
+  } as unknown as SqlStorage
+}
+
+function database() {
+  return new Store(sqlStorage())
 }
 
 const owner = { email: 'owner@example.org', name: 'オーナー', sub: 'google-1' }
@@ -256,9 +260,9 @@ test('knocks require both members to be available and rejected knocks consume no
   ])
 })
 
-test('着席は近くの空席だけに限定し、休止復帰・移動・退出で二重着席を防ぐ', () => {
-  const db = database()
-  const seat = seats[0]
+function connectedPair() {
+  const sql = sqlStorage()
+  const db = new Store(sql)
   const users = [db.demo('')!, db.demo('')!]
   const sockets = users.map((user) => {
     let state = { player: publicPlayer(user), expires: Date.now() + 60000 }
@@ -279,10 +283,16 @@ test('着席は近くの空席だけに限定し、休止復帰・移動・退�
   })
   const wake = () =>
     new Room({
-      storage: { sql: { exec() {} } },
+      storage: { sql },
       getTags: (socket: { id: string }) => [socket.id],
       getWebSockets: () => sockets,
     } as unknown as DurableObjectState)
+  return { users, sockets, wake }
+}
+
+test('着席は近くの空席だけに限定し、休止復帰・移動・退出で二重着席を防ぐ', () => {
+  const seat = seats[0]
+  const { users, sockets, wake } = connectedPair()
   let room = wake()
   const player = (i: number): Player => room.peers.get(users[i].id)!.player
   const send = (i: number, message: unknown) =>
@@ -416,4 +426,88 @@ test('同時に画面共有を要求したときは一人だけが許可され�
   send('a', 3, false)
   send('b', 4, true)
   expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 4, accepted: true })
+})
+
+test('チャットの再送確認は本人だけに返し、不正な本文や ID では履歴を増やさない', () => {
+  const {
+    users,
+    sockets: [sender, recipient],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const socket = room.peers.get(sender.id)!.socket
+  const id = crypto.randomUUID()
+  const chat = (body: string, key: string = id) =>
+    room.receive(socket, JSON.stringify({ type: 'chat', id: key, body }))
+  chat('  こんにちは  ')
+  const [message] = room.store.history()
+  expect(message).toMatchObject({ id, from: sender.id, name: users[0].name, body: 'こんにちは' })
+  const echo: ServerEvent = { type: 'chat', message }
+  expect(sender.messages).toEqual([echo])
+  chat('こんにちは')
+  expect(sender.messages).toEqual([echo, echo])
+  chat('改変')
+  expect(sender.messages.at(-1)).toMatchObject({ type: 'error', chatId: id })
+  chat('無効', 'bad-id')
+  expect(sender.messages).toHaveLength(3)
+  for (const body of [' ', 'あ'.repeat(501)]) {
+    const key = crypto.randomUUID()
+    chat(body, key)
+    expect(sender.messages.at(-1)).toMatchObject({ type: 'error', chatId: key })
+  }
+  expect(recipient.messages).toEqual([echo])
+  expect(room.store.history()).toEqual([message])
+})
+
+test('リアクションとチャットは合わせて毎秒5件まで配信する', () => {
+  const {
+    sockets: [sender, recipient],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  const send = (message: unknown) => room.receive(peer.socket, JSON.stringify(message))
+  for (let i = 0; i < 4; i++) send({ type: 'reaction', emoji: '👏' })
+  send({ type: 'chat', body: 'あ'.repeat(500) })
+  expect(recipient.messages.at(-1)).toMatchObject({ type: 'chat' })
+  const id = crypto.randomUUID()
+  send({ type: 'chat', id, body: '制限中' })
+  expect(sender.messages.at(-1)).toMatchObject({ type: 'error', chatId: id })
+  send({ type: 'reaction', emoji: '👍' })
+  expect(recipient.messages).toHaveLength(5)
+  peer.window -= 1000
+  send({ type: 'chat', id, body: '再送' })
+  expect(recipient.messages.at(-1)).toMatchObject({ type: 'chat', message: { id, body: '再送' } })
+})
+
+test('不正なフレームを破棄し、在席中の近くの相手だけに通話の接続情報を送る', () => {
+  const {
+    sockets: [sender, recipient],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  const other = room.peers.get(recipient.id)!
+  const ping = JSON.stringify({ type: 'ping' })
+  for (const raw of [new ArrayBuffer(1), '{', ping.padEnd(32769)]) room.receive(peer.socket, raw)
+  expect(sender.messages).toEqual([])
+  room.receive(peer.socket, ping.padEnd(32768))
+  expect(sender.messages).toEqual([{ type: 'pong' }])
+  const data = { candidate: 'test' }
+  const signal = (to = recipient.id) =>
+    room.receive(peer.socket, JSON.stringify({ type: 'signal', to, data }))
+  signal(sender.id)
+  signal('missing')
+  other.player.x = peer.player.x + 8.51
+  signal()
+  other.player.x = peer.player.x + 8.5
+  for (const player of [peer.player, other.player]) {
+    player.presence = 'focus'
+    signal()
+    player.presence = 'ok'
+  }
+  expect(recipient.messages).toEqual([])
+  expect(sender.messages).toEqual([{ type: 'pong' }])
+  signal()
+  expect(recipient.messages).toEqual([{ type: 'signal', from: sender.id, data }])
 })
