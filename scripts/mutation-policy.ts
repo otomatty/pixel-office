@@ -11,14 +11,15 @@ const shared = new Set([
   'src/types.ts',
 ])
 
+export const overallMinimum = 80
 export const minimumScore: Record<string, number> = {
   'server/config.ts': 90,
   'server/google.ts': 90,
   'server/validation.ts': 90,
   'server/store.ts': 90,
-  'server/room.ts': 80,
-  'src/camera.ts': 80,
-  'src/navigation.ts': 80,
+  'server/room.ts': overallMinimum,
+  'src/camera.ts': overallMinimum,
+  'src/navigation.ts': overallMinimum,
   'src/proximity.ts': 95,
 }
 

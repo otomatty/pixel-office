@@ -217,7 +217,7 @@ function connectedPair() {
     return {
       id: user.id,
       messages: [] as ServerEvent[],
-      readyState: WebSocket.OPEN,
+      readyState: WebSocket.OPEN as WebSocket['readyState'],
       send(value: string) {
         this.messages.push(JSON.parse(value))
       },
@@ -356,7 +356,9 @@ test('同時に画面共有を要求したときは一人だけが許可され�
   expect(a.messages.at(-1)).toEqual({ type: 'share', request: 1, accepted: true })
   send(a.id, 2, true)
   expect(a.messages.at(-1)).toEqual({ type: 'share', request: 2, accepted: true })
+  const beforeDenial = a.messages.length
   send(b.id, 3, true)
+  expect(a.messages).toHaveLength(beforeDenial)
   expect(b.messages.at(-1)).toEqual({ type: 'share', request: 3, accepted: false })
   const second = room.peers.get(b.id)!
   room.receive(second.socket, JSON.stringify({ type: 'update', patch: { share: true } }))
@@ -398,6 +400,13 @@ test('チャットの再送確認は本人だけに返し、不正な本文や I
     room.receive(socket, JSON.stringify({ type: 'chat', id: invalid, body: '無効' }))
   }
   expect(sender.messages).toHaveLength(3)
+  const malformedId = crypto.randomUUID()
+  room.receive(socket, JSON.stringify({ type: 'chat', id: malformedId, body: 123 }))
+  expect(sender.messages.at(-1)).toEqual({
+    type: 'error',
+    chatId: malformedId,
+    message: 'メッセージを送信できませんでした。',
+  })
   for (const body of [' ', 'あ'.repeat(501)]) {
     const key = crypto.randomUUID()
     chat(body, key)
@@ -670,4 +679,40 @@ test('不正な共有・着席要求は無視し、処理するメッセージ�
   peer.window -= 1000
   send({ type: 'ping' })
   expect(sender.messages).toHaveLength(121)
+})
+
+test('自分や切断済みの相手にはノックできず、休止復帰後も3秒の間隔を守る', () => {
+  const now = Date.now()
+  setSystemTime(now)
+  try {
+    const {
+      sockets: [sender, recipient],
+      wake,
+    } = connectedPair()
+    let room = wake()
+    const knock = (to: string) =>
+      room.receive(room.peers.get(sender.id)!.socket, JSON.stringify({ type: 'knock', to }))
+    knock(sender.id)
+    knock('missing')
+    recipient.readyState = WebSocket.CLOSED
+    knock(recipient.id)
+    const denied = {
+      type: 'error' as const,
+      message: '今はノックできません。在席状況を確認してください。',
+    }
+    expect(sender.messages).toEqual([denied, denied, denied])
+    recipient.readyState = WebSocket.OPEN
+    knock(recipient.id)
+    room = wake()
+    setSystemTime(now + 2999)
+    knock(recipient.id)
+    expect(sender.messages.at(-1)?.type).toBe('error')
+    expect(recipient.messages).toHaveLength(1)
+    setSystemTime(now + 3000)
+    knock(recipient.id)
+    expect(sender.messages.at(-1)).toEqual({ type: 'knockSent', to: recipient.id })
+    expect(recipient.messages).toHaveLength(2)
+  } finally {
+    setSystemTime()
+  }
 })

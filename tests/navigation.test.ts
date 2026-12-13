@@ -31,6 +31,16 @@ test('机の角と壁際の鉢植えを迂回し、見通せる区間には余�
       { x: -1.75, z: 3.5 },
       { x: -2.25, z: 3.2 },
     ],
+    // Leaving the gap between a planter and a desk requires a diagonal first step.
+    ...[-1, 1].map((sign) => [
+      { x: sign * 5.41, z: 3.17 },
+      { x: sign * 5.85, z: 2.25 },
+    ]),
+    // The outer grid line must pass between the window bench and the wall.
+    [
+      { x: 15.65, z: -8.62 },
+      { x: 15.2, z: -7.85 },
+    ],
     [
       { x: 15.65, z: 8.1 },
       { x: 14.3, z: 8.5 },
@@ -56,4 +66,15 @@ test('机の角と壁際の鉢植えを迂回し、見通せる区間には余�
       }
     }
   }
+})
+
+test('執務机の当たり判定の境界上を歩けるが、内側へ1cm入ると通れない', () => {
+  for (const sign of [-1, 1]) {
+    const side = { x: sign * 6.94, z: 5.3 }
+    expect(clear(side, { ...side, z: 5.4 })).toBe(true)
+    expect(clear(side, { ...side, x: sign * 6.93 })).toBe(false)
+  }
+  const front = { x: 4.4, z: 3.235 }
+  expect(clear(front, { ...front, x: 4.5 })).toBe(true)
+  expect(clear(front, { ...front, z: 3.245 })).toBe(false)
 })

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Stryker } from '@stryker-mutator/core'
-import { measure, minimumScore, mutationTargets } from './mutation-policy.ts'
+import { measure, minimumScore, mutationTargets, overallMinimum } from './mutation-policy.ts'
 
 function changedFiles(base: string) {
   const sha = execFileSync(
@@ -47,11 +47,20 @@ if (!mutate.length) {
     ],
     reporters: ['clear-text', 'html', 'json'],
     clearTextReporter: { reportMutants: false, reportTests: false },
-    thresholds: { high: 90, low: 80, break: 80 },
+    thresholds: { high: 90, low: overallMinimum, break: overallMinimum },
   }).runMutationTest()
 
+  const overall = measure(
+    mutants.map((mutant) => mutant.status),
+    overallMinimum,
+  )
+  const summary = `${overall.score.toFixed(2)}% (${overall.killed} killed, ${overall.timeouts} timed out, ${overall.missed} missed, ${overall.errors} errors)`
+  if (process.env.GITHUB_ACTIONS) console.log(`::notice title=Mutation score::${summary}`)
   const table = [
     '## Mutation testing',
+    '',
+    summary,
+    '',
     '| File | Score | Minimum | Killed | Timeout | Missed | Errors | Result |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |',
   ]
@@ -64,7 +73,14 @@ if (!mutate.length) {
     table.push(
       `| ${file} | ${score.toFixed(2)}% | ${minimumScore[file]}% | ${killed} | ${timeouts} | ${missed} | ${errors} | ${pass ? 'Pass' : 'Fail'} |`,
     )
-    if (!pass) process.exitCode = 1
+    if (!pass) {
+      process.exitCode = 1
+      if (process.env.GITHUB_ACTIONS) {
+        console.log(
+          `::error file=${file},title=Mutation score::${score.toFixed(2)}% (minimum ${minimumScore[file]}%, ${killed} killed, ${errors} errors)`,
+        )
+      }
+    }
   }
   report(table.join('\n'))
 }
