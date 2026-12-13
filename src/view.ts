@@ -239,6 +239,21 @@ class Character {
   }
 }
 
+const lowScale = 0.65
+
+// On software WebGL the first full-size frame can block input for seconds,
+// before the adaptive scale has any movement samples. Start at the existing
+// low preset there and let auto quality increase it if frames are fast.
+function initialScale(renderer: THREE.WebGLRenderer) {
+  const gl = renderer.getContext()
+  const info = gl.getExtension('WEBGL_debug_renderer_info')
+  if (!info) return 1
+  const driver = gl.getParameter(info.UNMASKED_RENDERER_WEBGL)
+  const software =
+    /SwiftShader|llvmpipe|softpipe|software rasterizer|Microsoft Basic Render Driver/i
+  return software.test(driver) ? lowScale : 1
+}
+
 export class OfficeView {
   private readonly renderer = new THREE.WebGLRenderer()
   private readonly scene = new THREE.Scene()
@@ -266,7 +281,7 @@ export class OfficeView {
   private pending = false
   private request = 0
   private lightTimer?: number
-  private autoScale = 1
+  private autoScale = initialScale(this.renderer)
   private sampleTime = 0
   private samples = 0
 
@@ -336,7 +351,7 @@ export class OfficeView {
       h = this.host.clientHeight
     if (!w || !h) return
     const scale = {
-      low: 0.65,
+      low: lowScale,
       mid: 1,
       high: Math.min(2, Math.max(1.5, devicePixelRatio)),
       auto: this.autoScale,
@@ -660,7 +675,7 @@ export class OfficeView {
           const fps = this.samples / this.sampleTime
           const next = clamp(
             this.autoScale + (fps < 43 ? -0.15 : fps > 57 ? 0.1 : 0),
-            0.65,
+            lowScale,
             Math.min(1.5, devicePixelRatio),
           )
           if (next !== this.autoScale) {
