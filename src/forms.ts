@@ -13,7 +13,7 @@ import {
   Volume2,
 } from 'lucide'
 import type { Avatar, Member, Profile, Settings } from './types'
-import { choices, drawAvatar } from './avatar'
+import { choices, drawAvatar, originals } from './avatar'
 import { $, action, api, closePanel, escape, icon, openPanel, panel, portrait, tip } from './ui'
 
 const parts = {
@@ -34,6 +34,7 @@ export function editAvatar(user: Profile, done: () => void) {
     `
     <form>
       <div id="poses"></div>
+      <div id="originals" role="group" aria-label="原画から選ぶ"></div>
       <label class="field">表示名<input name="name" required maxlength="24" value="${escape(user.name)}"></label>
       ${keys
         .map(
@@ -51,8 +52,25 @@ export function editAvatar(user: Profile, done: () => void) {
     true,
     user.first,
   )
+  const thumbnails = originals.map((avatar, i) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.title = '原画のキャラクター' + (i + 1)
+    button.setAttribute('aria-label', button.title)
+    button.append(drawAvatar(avatar, 0, 0))
+    button.onclick = () => {
+      Object.assign(draft, avatar)
+      draw()
+    }
+    return button
+  })
+  $('#originals').append(...thumbnails)
   const draw = () => {
     $('#poses').replaceChildren(...([0, 1, 2, 3] as const).map((d) => drawAvatar(draft, d, 0)))
+    thumbnails.forEach((button, i) => {
+      const selected = keys.every((key) => draft[key] === originals[i][key])
+      button.setAttribute('aria-pressed', String(selected))
+    })
     for (const key of keys) $('#value-' + key).textContent = choices[key][draft[key]]
   }
   for (const key of keys) {

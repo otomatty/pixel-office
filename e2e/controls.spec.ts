@@ -40,11 +40,12 @@ test('初期視点は俯角15度で、カメラ設定の変更後も視点をリ
   const textures = new Set<string>()
   page.on('response', (response) => {
     const path = new URL(response.url()).pathname
-    if (response.ok() && path.endsWith('.webp')) textures.add(path.split('/').pop()!)
+    if (response.ok() && (path.endsWith('.webp') || path.endsWith('originals.png')))
+      textures.add(path.split('/').pop()!)
   })
   await page.goto('/')
   await expect(page.locator('.link-state.live')).toBeVisible()
-  expect([...textures].sort()).toEqual(['avatars.webp', 'materials.webp', 'skyline.webp'])
+  expect([...textures].sort()).toEqual(['materials.webp', 'originals.png', 'skyline.webp'])
   const settings = async () => (await (await page.request.get('/api/session')).json()).user.settings
   await expect.poll(settings).toMatchObject({ pitch: 15, distance: 27 })
   await page.getByRole('button', { name: '設定', exact: true }).click()

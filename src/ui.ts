@@ -26,9 +26,14 @@ export function escape(text: string) {
   return node.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 }
 export function portrait(avatar: Avatar) {
-  return (
-    '<span class="portrait"><img alt="" src="' + drawAvatar(avatar, 0, 0).toDataURL() + '"></span>'
-  )
+  const pose = drawAvatar(avatar, 0, 0)
+  const icon = document.createElement('canvas')
+  icon.width = icon.height = 96
+  const ctx = icon.getContext('2d')!
+  ctx.imageSmoothingQuality = 'high'
+  const size = pose.height / 2
+  ctx.drawImage(pose, (pose.width - size) / 2, 0, size, size, 0, 0, 96, 96)
+  return '<span class="portrait"><img alt="" src="' + icon.toDataURL() + '"></span>'
 }
 export function badge(presence: Presence) {
   return (

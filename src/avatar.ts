@@ -1,5 +1,19 @@
-import spritesUrl from './assets/avatars.webp'
+import { applyExpression } from './expression'
+import {
+  artwork,
+  patterns,
+  originals,
+  headShape,
+  surface,
+  width,
+  height,
+  center,
+  type Context,
+  type View,
+} from './sprite'
 import type { Avatar } from './types'
+import { walk } from './walk'
+export { originals, loadAvatars } from './sprite'
 
 export const choices: Record<keyof Avatar, string[]> = {
   base: ['男性', '女性'],
@@ -24,7 +38,7 @@ export const choices: Record<keyof Avatar, string[]> = {
     'ポニーテール',
   ],
   face: [
-    'スマイル',
+    '原画の顔',
     'にっこり',
     '丸めがね',
     'きりっと',
@@ -51,114 +65,106 @@ export const choices: Record<keyof Avatar, string[]> = {
     'ハーフパンツ',
     '白いスカート',
     'カーゴ',
-    'ブーツ',
+    'クロップドパンツ',
   ],
 }
 
-// The atlas has four blocks of 12 columns, one per skin tone. Each outfit
-// occupies one row (front, right, back, four poses each). Heads need just
-// three views per hairstyle, so four hairstyles fit on a row.
-const sprites = new Image()
+const shirts = choices.top.map((_, top) => originals.findIndex((a) => a.top === top))
+const pants = choices.bottom.map((_, bottom) => originals.findIndex((a) => a.bottom === bottom))
 
-export function loadAvatars() {
-  sprites.src = spritesUrl
-  return sprites.decode()
+// The cuffs hang below the belt. Keep both hands with the top and lay
+// the replacement trousers behind them, anchoring the shoes at y=375.
+function dress(ctx: Context, shirt: number, pair: number, view: View, tone: number) {
+  const upper = patterns[shirt]
+  const lower = patterns[pair]
+  const legs = artwork(pair, view, tone)
+  const side = view === 1
+  const start = lower.hem + 3
+  const y = upper.hem - 4
+  // Only the fabric between the cuffs is part of the lower garment.
+  if (side) {
+    legs.drawImage(legs.canvas, 114, lower.hand, 60, 12, 114, start, 60, lower.hand - start)
+  } else {
+    const half = lower.halfWaist
+    legs.clearRect(0, 0, center - half, lower.hand)
+    legs.clearRect(center + half, 0, center - half, lower.hand)
+  }
+
+  if (side) {
+    // Preserve the hand in front of the hip.
+    const sleeve = new Path2D(upper.sleeve)
+    const hand = surface()
+    hand.clip(sleeve)
+    hand.drawImage(ctx.canvas, 0, 0)
+    ctx.clearRect(0, upper.hem, width, height)
+    ctx.drawImage(hand.canvas, 0, 0)
+  } else {
+    ctx.clearRect(0, upper.hand, width, height - upper.hand)
+    ctx.clearRect(center - upper.halfWaist, upper.hem, 2 * upper.halfWaist, upper.hand - upper.hem)
+  }
+  ctx.globalCompositeOperation = 'destination-over'
+  ctx.drawImage(legs.canvas, 0, start, width, 376 - start, 0, y, width, 376 - y)
+  ctx.globalCompositeOperation = 'source-over'
 }
 
-const width = 48
-const height = 60
+// The long hair conceals the shoulders, especially from behind. If a
+// shorter cut exposes them, continue the cardigan up to the collar.
+function shoulders(ctx: Context, shirt: number, view: View) {
+  ctx.save()
+  ctx.globalCompositeOperation = 'destination-over'
+  if (shirt === 1) {
+    const seam = view === 1 ? 215 : 201
+    ctx.clip(
+      new Path2D(
+        view === 1
+          ? 'M134 143 H163 L177 204 V220 H117 V180 Z'
+          : 'M129 140 H175 V149 L196 158 L211 188 V211 H93 V188 L108 158 L129 149 Z',
+      ),
+    )
+    ctx.drawImage(ctx.canvas, 0, seam, width, 22, 0, 140, width, seam - 137)
+  } else if (view === 2 && shirt === 7) {
+    ctx.drawImage(ctx.canvas, 127, 166, 50, 18, 127, 131, 50, 37)
+  }
+  ctx.restore()
+}
 
-// Highlights, midtones and two shadow values matched to the four skin
-// palettes in the sprite sheet.
-const faceTones = [
-  ['#fff0c8', '#f5b377', '#d17950', '#944433'],
-  ['#ffdb9e', '#e29354', '#b55835', '#79372b'],
-  ['#f8ad73', '#ba653d', '#92412c', '#622923'],
-  ['#e28d62', '#8d432e', '#702f26', '#4b2021'],
-]
+// The nape and profile can end higher than the chin in the front drawing.
+const profile = [159, 148, 141, 150, 152, 146, 146, 138]
+const nape = [156, 149, 137, 158, 150, 140, 142, 138]
 
-function expression(ctx: CanvasRenderingContext2D, avatar: Avatar, direction: 0 | 1 | 3) {
-  const { base, face, body, hair } = avatar
-  const side = direction !== 0
-  // The silver, bun and twin-tail profiles have a narrower face.
-  const profileEye = hair >= 4 && hair <= 6 ? 28 : 29
-  const [light, warm, shade, deep] = faceTones[body >> 1]
-  const ink = '#211424'
-  const dot = (color: string, x: number, y: number, w = 1, h = 1) => {
-    ctx.fillStyle = color
-    ctx.fillRect(x, y, w, h)
+function assemble(avatar: Avatar, view: View, direction: 0 | 1 | 2 | 3) {
+  const { hair, body, base } = avatar
+  const shirt = shirts[avatar.top],
+    pair = pants[avatar.bottom]
+  const tone = body >> 1
+  const ctx = artwork(shirt, view, tone)
+  if (shirt !== pair) dress(ctx, shirt, pair, view, tone)
+
+  const breadth = (body % 2) * 0.12 + (originals[shirt].base - base) * 0.09
+  if (hair === shirt && !breadth) {
+    if (direction !== 2 && avatar.face) applyExpression(ctx, avatar, direction)
+    return ctx.canvas
   }
 
-  // The bridge catches the light from above left, the jaw turns into shade.
-  if (side) {
-    dot(light, 31, 18)
-    dot(warm, 31, 19)
-    dot(shade, 26, 21)
-    dot(warm, 27, 21, 2)
-  } else {
-    dot(light, 23, 18)
-    dot(warm, 24, 18)
-    dot(warm, 20, 20)
-    dot(shade, 27, 20)
-    dot(warm, 21, 21, 2)
-    dot(warm, 25, 21, 2)
-  }
-
-  for (const x of side ? [profileEye] : [20, 26]) {
-    const left = x === 20
-    const outer = left ? x - 1 : x + 2
-    const inner = left ? x + 2 : x - 1
-    dot(shade, x - 1, 15, 4)
-    dot(warm, outer, 16, 1, 2)
-    dot(warm, x, 18, 2)
-    // Keep the wink on the same eye when the profile sprite is mirrored.
-    const wink = face === 7 && (direction === 3 || (!side && !left))
-    if (face === 1 || face === 6 || wink) {
-      if (face === 6) {
-        dot(deep, x - 1, 17, 4)
-        dot(ink, x, 17, 2)
-      } else {
-        dot(ink, x, 16, 2)
-        dot(ink, outer, 17)
-        dot(deep, inner, 17)
-      }
-    } else {
-      dot(ink, x, 16, 2, 3)
-      dot(base ? ink : deep, outer, 16)
-      dot(light, inner, 17)
-      dot('#744333', x + (left ? 0 : 1), 18)
-      if (face === 3) {
-        dot(ink, outer, 14)
-        dot(ink, x, 15, 2)
-      }
-    }
-    if (face === 4) {
-      dot(deep, outer, 18)
-      dot(deep, x, 19)
-      dot(shade, x + 1, 19)
-    }
-    if (face === 2 || face === 5) {
-      const rim = face === 2 ? '#63332e' : '#30334a'
-      const inset = face === 2 ? 1 : 0
-      const start = left ? 18 : x - 1
-      dot(rim, start + inset, 15, 5 - 2 * inset)
-      dot(rim, start + inset, 19, 5 - 2 * inset)
-      dot(rim, start, 15 + inset, 1, 5 - 2 * inset)
-      dot(rim, start + 4, 15 + inset, 1, 5 - 2 * inset)
-      dot(light, start + 1, 16)
-      if (!left) dot(rim, 23, 16, start - 23)
-    }
-  }
-  const x = side ? profileEye : 23
-  if (face === 1) {
-    dot(deep, x, 20, 2)
-    dot(shade, x, 21)
-  } else if (face === 0 || face === 7) {
-    dot(warm, x, 20)
-    dot(face === 7 ? deep : shade, x + 1, 20)
-  } else {
-    dot(shade, x, 20, 2)
-  }
+  // Match at the collar. The face and hair always keep their own aspect
+  // ratio, even when the wearer changes build or swaps clothing.
+  const result = surface()
+  const head = artwork(hair, view, tone)
+  if (direction !== 2 && avatar.face) applyExpression(head, avatar, direction)
+  const boundary = headShape(shirt, view)
+  ctx.save()
+  ctx.clip(boundary)
+  ctx.clearRect(0, 0, width, height)
+  ctx.restore()
+  shoulders(ctx, shirt, view)
+  result.drawImage(ctx.canvas, -center * breadth, 0, width * (1 + breadth), height)
+  const collar = (row: number) =>
+    view === 0 ? patterns[row].chin : view === 1 ? profile[row] : nape[row]
+  const dy = Math.max(hair === 5 ? -2 : -7, collar(shirt) - collar(hair))
+  result.translate(0, dy + (hair === shirt ? 0 : 3))
+  result.clip(headShape(hair, view))
+  result.drawImage(head.canvas, 0, 0)
+  return result.canvas
 }
 
 export function drawAvatar(
@@ -166,42 +172,17 @@ export function drawAvatar(
   direction: 0 | 1 | 2 | 3,
   frame: number,
 ): HTMLCanvasElement {
-  const { base, body, hair, top, bottom } = avatar
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')!
-  ctx.imageSmoothingEnabled = false
-  if (direction === 3) {
-    ctx.translate(width, 0)
-    ctx.scale(-1, 1)
-  }
   const view = direction === 3 ? 1 : direction
+  const pose = assemble(avatar, view, direction)
   const phase = frame % 4
-  function layer(tile: number, row: number, extraWidth: number, y = 0) {
-    const column = (body >> 1) * 12 + tile
-    ctx.drawImage(
-      sprites,
-      column * width,
-      row * height,
-      width,
-      height,
-      -extraWidth,
-      y,
-      width + 2 * extraWidth,
-      height,
-    )
-  }
-
-  const pose = view * 4 + phase
-  const fullness = (body % 2) * 3
-  layer(pose, 10 + bottom, fullness - base)
-  layer(pose, 2 + top, fullness - 2 * base)
-  const bob = phase % 2
-  layer((hair % 4) * 3 + view, Math.floor(hair / 4), 0, bob)
-  if (direction !== 2) {
-    ctx.translate(0, bob)
-    expression(ctx, avatar, direction)
-  }
-  return canvas
+  const image =
+    phase === 0
+      ? pose
+      : walk(pose, patterns[shirts[avatar.top]], patterns[pants[avatar.bottom]], view, phase)
+  if (direction !== 3) return image
+  const ctx = surface()
+  ctx.translate(width, 0)
+  ctx.scale(-1, 1)
+  ctx.drawImage(image, 0, 0)
+  return ctx.canvas
 }

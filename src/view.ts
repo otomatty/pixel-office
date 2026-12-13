@@ -77,13 +77,13 @@ class Character {
   readonly group = new THREE.Group()
   readonly sprite = new THREE.Mesh(
     new THREE.PlaneGeometry(1.36, 1.7),
-    new THREE.MeshBasicMaterial({ alphaTest: 0.5 }),
+    new THREE.MeshBasicMaterial({ alphaTest: 0.5, alphaToCoverage: true }),
   )
   private readonly textures = new Map<number, THREE.CanvasTexture>()
   private appearance = ''
   private timer?: number
   private gait = 0
-  private lastFrame = -1
+  private facing = -1
 
   constructor(
     public player: Player,
@@ -128,14 +128,18 @@ class Character {
     this.sync(player)
   }
 
+  private clearTextures() {
+    for (const map of this.textures.values()) map.dispose()
+    this.textures.clear()
+    this.sprite.material.map = null
+  }
+
   sync(p: Player) {
     this.player = p
     const key = JSON.stringify(p.avatar)
     if (this.appearance !== key) {
-      for (const map of this.textures.values()) map.dispose()
-      this.textures.clear()
+      this.clearTextures()
       this.appearance = key
-      this.lastFrame = -1
     }
     if (this.label.lastChild!.textContent !== p.name) this.label.lastChild!.textContent = p.name
     this.label.classList.toggle('speaking', p.speaking)
@@ -170,19 +174,21 @@ class Character {
     const direction = ((Math.round(angle(p.dir - yaw) / (2 * step)) + 4) % 4) as 0 | 1 | 2 | 3
     this.gait = moving ? this.gait + d * t : 0
     const frame = Math.floor(this.gait / 0.32) % 4
-    const key = direction * 4 + frame
-    if (key !== this.lastFrame) {
-      let texture = this.textures.get(key)
-      if (!texture) {
-        texture = new THREE.CanvasTexture(drawAvatar(p.avatar, direction, frame))
-        texture.colorSpace = THREE.SRGBColorSpace
-        texture.minFilter = texture.magFilter = THREE.NearestFilter
-        texture.generateMipmaps = false
-        this.textures.set(key, texture)
-      }
-      this.sprite.material.map = texture
-      this.lastFrame = key
+    // Keep at most four native-resolution poses per person, all in the current direction.
+    if (direction !== this.facing) {
+      this.clearTextures()
+      this.facing = direction
     }
+    let texture = this.textures.get(frame)
+    if (!texture) {
+      texture = new THREE.CanvasTexture(drawAvatar(p.avatar, direction, frame))
+      texture.colorSpace = THREE.SRGBColorSpace
+      texture.minFilter = THREE.LinearMipmapLinearFilter
+      texture.magFilter = THREE.NearestFilter
+      texture.generateMipmaps = true
+      this.textures.set(frame, texture)
+    }
+    if (this.sprite.material.map !== texture) this.sprite.material.map = texture
     return moving
   }
 
@@ -197,7 +203,7 @@ class Character {
         part.material.dispose()
       }
     })
-    for (const map of this.textures.values()) map.dispose()
+    this.clearTextures()
   }
 }
 
