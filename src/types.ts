@@ -28,8 +28,21 @@ export type Player = Position & {
   speaking: boolean
 }
 export type Profile = Player & { email: string; admin: boolean; settings: Settings; first: boolean }
-export type Session = { user: Profile | null; demo: boolean; iceServers?: RTCIceServer[] }
-export type Member = { id: string; name: string; email: string; admin: boolean; invited: boolean }
+export type Session = {
+  user: Profile | null
+  demo: boolean
+  loginReady: boolean
+  iceServers?: RTCIceServer[]
+  iceInvalid?: boolean
+}
+export type Member = {
+  id: string
+  name: string
+  email: string
+  admin: boolean
+  invited: boolean
+  link?: string
+}
 export type Chat = { id: string; from: string; name: string; body: string; time: number }
 export type Changes = Partial<Omit<Player, 'id' | 'name'>>
 export type ClientEvent =

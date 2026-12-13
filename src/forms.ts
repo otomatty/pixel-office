@@ -181,64 +181,132 @@ export async function admin() {
     'admin',
     'メンバー管理',
     `
-    <form id="invite"><label>招待するメールアドレス<input type="email" placeholder="name@example.com" required></label>
+    <form id="invite"><label>招待するメールアドレス<input type="email" maxlength="254" placeholder="name@example.com" required></label>
     <button class="btn primary full">${icon(MailPlus, 19)} 招待リンクを作成</button></form>
-    <div id="invite-url"></div><h3>メンバー・招待中</h3><div id="all-members"></div>`,
+    <p>メールは自動送信されません。リンクをコピーして本人にお渡しください。</p>
+    <div id="invite-url" aria-live="polite"></div>
+    <h3 id="member-summary">メンバー・招待中</h3>
+    <input id="find-member" type="search" aria-label="メンバーを検索" placeholder="名前・メールアドレスで検索">
+    <div id="all-members"><p>読み込み中…</p></div>`,
   )
   const list = $('#all-members')
-  async function refresh() {
-    const members = await api<Member[]>('members')
+  const summary = $('#member-summary')
+  const invite = $<HTMLFormElement>('#invite')
+  const create = $<HTMLButtonElement>('button', invite)
+  const url = $('#invite-url')
+  const search = $<HTMLInputElement>('#find-member')
+  let members: Member[] = []
+  let request = 0
+  let selected = ''
+  function showLink(member: Member, link: string) {
+    selected = member.id
+    url.innerHTML =
+      '<p>' +
+      escape(member.email) +
+      ' の招待リンク</p><div class="copy"><input aria-label="招待リンク" readonly>' +
+      action('copy', 'コピー', icon(Clipboard), 'btn') +
+      '</div>'
+    const field = $<HTMLInputElement>('input', url)
+    field.value = new URL(link, location.origin).href
+    field.focus()
+    field.select()
+    $('button', url).onclick = async () => {
+      field.select()
+      try {
+        await navigator.clipboard.writeText(field.value)
+        tip('コピーしました')
+      } catch {
+        tip('選択したリンクをコピーしてください')
+      }
+    }
+  }
+  function render() {
+    const filter = search.value.trim().toLowerCase()
+    const pending = members.filter((m) => m.invited).length
+    summary.textContent = `メンバー ${members.length - pending}人 ・ 招待中 ${pending}人`
     list.replaceChildren()
     for (const member of members) {
+      if (
+        !member.name.toLowerCase().includes(filter) &&
+        !member.email.toLowerCase().includes(filter)
+      )
+        continue
       const row = document.createElement('div')
       row.className = 'person'
-      row.innerHTML = `<div class="grow">${escape(member.name || member.email)}<p>${member.invited ? '招待中' : escape(member.email)}</p></div>`
+      row.innerHTML = `<div class="grow">${member.invited ? '招待中' : escape(member.name)}<p>${escape(member.email)}</p></div>`
       if (member.admin) row.append('管理者')
       else {
+        const link = member.link
+        if (member.invited && link) {
+          row.insertAdjacentHTML(
+            'beforeend',
+            action('link', '招待リンクを表示', icon(Clipboard, 17), 'bare'),
+          )
+          $('[data-action=link]', row).onclick = () => showLink(member, link)
+        }
+        const label = member.invited ? '招待を取り消す' : 'メンバーを削除'
         row.insertAdjacentHTML(
           'beforeend',
-          action('delete', '削除', icon(Trash2, 18), 'bare danger'),
+          action('delete', label, icon(Trash2, 18), 'bare danger'),
         )
-        $('button', row).onclick = async () => {
-          if (!confirm(member.email + ' を削除しますか？')) return
+        const remove = $<HTMLButtonElement>('[data-action=delete]', row)
+        remove.onclick = async () => {
+          const question = member.invited
+            ? member.email + ' の招待を取り消しますか？'
+            : member.email +
+              ' を削除しますか？現在の接続とログインが無効になり、チャットの発言者名は匿名になります。'
+          if (!confirm(question)) return
+          remove.disabled = true
           try {
             await api('members/' + encodeURIComponent(member.id), 'DELETE')
+            if (selected === member.id) url.replaceChildren()
+            members = members.filter((m) => m.id !== member.id)
+            render()
             await refresh()
           } catch (err) {
+            remove.disabled = false
             tip((err as Error).message)
           }
         }
       }
       list.append(row)
     }
+    if (!list.childElementCount) list.innerHTML = '<p>該当するメンバーはいません</p>'
   }
-  const invite = $<HTMLFormElement>('#invite')
-  const url = $('#invite-url')
+  async function refresh() {
+    const current = ++request
+    try {
+      const result = await api<Member[]>('members')
+      if (!list.isConnected || current !== request) return
+      members = result
+      if (!members.some((m) => m.invited && m.id === selected)) url.replaceChildren()
+      search.oninput = render
+      render()
+    } catch (err) {
+      if (!list.isConnected || current !== request) return
+      search.oninput = null
+      list.innerHTML = action('retry-list', '再読み込み', '一覧を再読み込み', 'btn full')
+      $('button', list).onclick = refresh
+      tip((err as Error).message)
+    }
+  }
   invite.onsubmit = async (e) => {
     e.preventDefault()
+    if (create.disabled) return
+    create.disabled = true
     try {
-      const { link } = await api<{ link: string }>('members', 'POST', {
+      const { member, link } = await api<{ member: Member; link: string }>('members', 'POST', {
         email: $<HTMLInputElement>('input', invite).value.trim(),
       })
+      if (!invite.isConnected) return
       invite.reset()
-      url.innerHTML =
-        '<p>このリンクを招待した方に送ってください。</p><div class="copy"><input readonly>' +
-        action('copy', 'コピー', icon(Clipboard), 'btn') +
-        '</div>'
-      const field = $<HTMLInputElement>('input', url)
-      field.value = new URL(link, location.origin).href
-      $('button', url).onclick = async () => {
-        field.select()
-        try {
-          await navigator.clipboard.writeText(field.value)
-          tip('コピーしました')
-        } catch {
-          tip('選択したリンクをコピーしてください')
-        }
-      }
+      search.value = ''
+      showLink(member, link)
       await refresh()
     } catch (err) {
       tip((err as Error).message)
+    } finally {
+      create.disabled = false
     }
   }
   await refresh()

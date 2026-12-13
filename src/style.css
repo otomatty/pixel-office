@@ -922,3 +922,35 @@ article.mine div {
     bottom: 180px;
   }
 }
+
+.office-host {
+  text-align: center;
+  font-size: 13px;
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
+.privacy {
+  margin-top: 16px;
+  border-top: 1px solid #dedbd5;
+  padding-top: 14px;
+  font-size: 13px;
+}
+.privacy summary {
+  cursor: pointer;
+}
+.warning {
+  background: #fff1ce;
+  color: #764114;
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+.grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#invite-url p {
+  overflow-wrap: anywhere;
+}
+#all-members .bare {
+  flex-shrink: 0;
+}

@@ -63,6 +63,7 @@ const invite = query.get('invite')
 const world = $('#world')
 let me: Profile
 let demo = false
+let iceInvalid = false
 let iceServers: RTCIceServer[] | undefined
 let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: OfficeMedia
 let others = new Map<string, Player>()
@@ -80,12 +81,54 @@ let loggingOut = false
 function welcome(title: string, body: string) {
   ui.innerHTML = `<section class="welcome surface">${brand}<h1>${title}</h1>${body}</section>`
 }
-function login(denied = false) {
+function login(reason?: string | null) {
+  const messages = new Map([
+    [
+      'setup',
+      ['ログインの準備中です', '管理者に Google ログインと初回管理者の設定を依頼してください。'],
+    ],
+    [
+      'denied',
+      [
+        'オフィスに入れません',
+        '管理者に招待を依頼するか、招待されたアカウントでログインしてください。',
+      ],
+    ],
+    [
+      'cancelled',
+      [
+        'ログインをキャンセルしました',
+        '入室するには、もう一度 Google アカウントを選択してください。',
+      ],
+    ],
+    [
+      'failed',
+      [
+        'ログインを完了できませんでした',
+        '認証の期限切れや通信エラーの可能性があります。もう一度お試しください。',
+      ],
+    ],
+  ])
+  const [title, message] = messages.get(reason ?? '') ?? [
+    invite ? 'オフィスに招待されました' : 'オフィスにログイン',
+    '招待されたメールアドレスでログインしてください。',
+  ]
+  const link = '/api/login' + (invite ? '?invite=' + encodeURIComponent(invite) : '')
   welcome(
-    denied ? 'オフィスに入れません' : invite ? 'オフィスに招待されました' : 'オフィスにログイン',
+    title,
     `
-    <p>${denied ? '管理者に招待を依頼するか、招待されたアカウントでログインしてください。' : 'pixel-office は招待制です。招待されたメールアドレスでログインしてください。'}</p>
-    <a class="btn primary full" href="/api/login${invite ? '?invite=' + encodeURIComponent(invite) : ''}">${demo ? 'デモにログイン' : 'Google でログイン'} ${icon(ArrowRight)}</a>`,
+    <div class="office-host">${escape(location.host)}</div>
+    <p>${message}</p>
+    ${
+      reason === 'setup'
+        ? '<a class="btn full" href="/">再読み込み</a>'
+        : `<a class="btn primary full" href="${link}">${demo ? 'デモにログイン' : 'Google でログイン'} ${icon(ArrowRight)}</a>`
+    }
+    <details class="privacy"><summary>利用ルールとデータの扱い</summary>
+      <p>招待制のオフィスです。録音・録画は禁止です。Google の確認済みメールアドレス、ユーザー ID、表示名をアカウントに使用します。</p>
+      <p>見た目、設定、最後の位置と在席状況を保存します。チャットはメンバー全員が読め、30日間保存されます。</p>
+      <p>アプリは通話や画面共有を保存しません。端末間で直接接続すると、相手に IP アドレスが伝わる場合があります。</p>
+    </details>`,
   )
 }
 
@@ -93,7 +136,10 @@ async function start() {
   const session = await api<Session>('session')
   demo = session.demo
   iceServers = session.iceServers
-  if (query.has('denied') || invite || !session.user) return login(query.has('denied'))
+  iceInvalid = !!session.iceInvalid
+  const failure = query.has('denied') ? 'denied' : query.get('auth')
+  if (failure || invite || !session.user)
+    return login(session.loginReady === false ? 'setup' : failure)
   await loadAvatars()
   me = session.user
   confirmedSettings = { ...me.settings }
@@ -116,6 +162,7 @@ function prepare() {
     '入室の準備',
     `
     <div class="person">${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}</div>
+    ${iceInvalid ? '<p class="warning">通話の中継設定に問題があります。直接接続できない相手には音声・映像が届きません。管理者にご連絡ください。</p>' : ''}
     <div id="preview"></div>
     <div class="device-check">${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}<meter aria-label="マイク入力" min="0" max="1" value="0"></meter></div>
     ${deviceFields}
@@ -645,6 +692,9 @@ async function dispatch(id: string) {
   if (panel.dataset.page === id && ['chat', 'settings', 'members', 'help'].includes(id))
     return closePanel()
   switch (id) {
+    case 'reload':
+      location.reload()
+      break
     case 'close':
       closePanel()
       break
@@ -779,6 +829,7 @@ start().catch((err) => {
   console.error(err)
   welcome(
     'オフィスを開けませんでした',
-    '<p>ネットワークと WebGL 2 の設定をご確認ください。</p><a class="btn primary" href="/">再読み込み</a>',
+    '<p>ネットワークと WebGL 2 の設定をご確認ください。</p>' +
+      action('reload', '再読み込み', '再読み込み', 'btn primary'),
   )
 })

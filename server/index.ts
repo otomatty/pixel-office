@@ -1,12 +1,13 @@
 import { cameraYaw } from '../src/camera'
 import { DurableObject } from 'cloudflare:workers'
 import type { Profile, Session } from '../src/types'
-import { cookie, googleIdentity, redirect, startGoogle, type Credentials } from './google'
+import { cookie, googleIdentity, redirect, startGoogle } from './google'
 import { Room } from './room'
 import { day, sessionLifetime } from './store'
 import { readProfileBody, validAvatar, validSettings } from './validation'
 
-type Env = Credentials & { LOCAL_DEMO?: string; ADMIN_EMAIL: string; ICE_SERVERS?: string }
+import { loginConfigured, parseIce, validEmail, type Env } from './config'
+
 const noStore = { 'Cache-Control': 'no-store' }
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: noStore })
 const error = (status: number, message: string) => json({ error: message }, status)
@@ -35,8 +36,16 @@ export class Office extends DurableObject<Env> {
   private cookieKey = this.demo ? 'pixel-demo' : '__Host-pixel'
 
   private session(user?: Profile) {
-    const data: Session = { user: user ?? null, demo: this.demo }
-    if (user && this.env.ICE_SERVERS) data.iceServers = JSON.parse(this.env.ICE_SERVERS)
+    const data: Session = {
+      user: user ?? null,
+      demo: this.demo,
+      loginReady: this.demo || loginConfigured(this.env),
+    }
+    if (user) {
+      const ice = parseIce(this.env.ICE_SERVERS)
+      if (!ice) data.iceInvalid = true
+      else if (ice.length) data.iceServers = ice
+    }
     return json(data)
   }
 
@@ -77,19 +86,23 @@ export class Office extends DurableObject<Env> {
     }
   }
 
+  private inviteLink(id: string) {
+    return '/?invite=' + (this.demo ? id : '1')
+  }
+
   private async authenticate(req: Request, url: URL) {
     if (this.demo) {
       const user = this.store.demo(cookie(req, 'pixel-account'), url.searchParams.get('invite'))
       return user ? this.login(user, redirect('/')) : redirect('/?denied=1')
     }
-    if (!this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET || !this.env.ADMIN_EMAIL) {
-      return error(503, 'Google ログインの設定が必要です。')
-    }
+    if (!loginConfigured(this.env)) return redirect('/?auth=setup')
     if (url.pathname === '/api/login') return startGoogle(url.origin, this.env)
     const identity = await googleIdentity(req, this.env).catch(() => undefined)
     const user = identity && this.store.google(identity, this.env.ADMIN_EMAIL)
+    const cancelled = url.searchParams.get('error') === 'access_denied'
+    const failure = identity ? '/?denied=1' : cancelled ? '/?auth=cancelled' : '/?auth=failed'
     const response = redirect(
-      user ? '/' : '/?denied=1',
+      user ? '/' : failure,
       '__Host-oauth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0',
     )
     return user ? this.login(user, response) : response
@@ -167,15 +180,23 @@ export class Office extends DurableObject<Env> {
     }
 
     if (!user.admin) return error(403, '管理者のみ操作できます。')
-    if (path === '/api/members' && method === 'GET') return json(this.store.members())
+    if (path === '/api/members' && method === 'GET') {
+      return json(
+        this.store
+          .members()
+          .map((member) =>
+            member.invited ? { ...member, link: this.inviteLink(member.id) } : member,
+          ),
+      )
+    }
     if (path === '/api/members' && method === 'POST') {
       const email = typeof input.email === 'string' && input.email.trim().toLowerCase()
-      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!email || !validEmail(email)) {
         return error(400, 'メールアドレスを確認してください。')
       }
       const member = this.store.invite(email)
       if (!member) return error(409, 'このメールアドレスは登録済みです。')
-      return json({ member, link: '/?invite=' + (this.demo ? member.id : '1') }, 201)
+      return json({ member, link: this.inviteLink(member.id) }, 201)
     }
     if (path.startsWith('/api/members/') && method === 'DELETE') {
       const id = path.slice('/api/members/'.length)

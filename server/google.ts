@@ -49,7 +49,9 @@ export async function googleIdentity(req: Request, env: Credentials, providerFet
   const [state, verifier] = cookie(req, '__Host-oauth').split('.')
   if (!state || !verifier || state !== searchParams.get('state') || !code) return
 
+  const signal = AbortSignal.timeout(12000)
   const exchange = await providerFetch('https://oauth2.googleapis.com/token', {
+    signal,
     method: 'POST',
     body: new URLSearchParams({
       client_id: env.GOOGLE_CLIENT_ID,
@@ -65,6 +67,7 @@ export async function googleIdentity(req: Request, env: Credentials, providerFet
   if (!access_token) return
 
   const result = await providerFetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    signal,
     headers: { Authorization: 'Bearer ' + access_token },
   })
   if (!result.ok) return
