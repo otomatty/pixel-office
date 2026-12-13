@@ -5,7 +5,7 @@ export class OfficeSocket {
   private ws?: WebSocket
   private backoff = 500
   private timeout = 0
-  private lastSeen = 0
+  private waitingSince?: number
   private heartbeat = 0
   private closed = false
   connected = false
@@ -26,9 +26,18 @@ export class OfficeSocket {
   }
   private check = () => {
     if (this.closed) return
-    if (!this.ws) this.connect()
-    else if (Date.now() - this.lastSeen > 55000) this.ws.close()
-    else this.send({ type: 'ping' })
+    if (!this.ws) return this.connect()
+    // Browsers can throttle background timers to a minute or more. A quiet
+    // office is not a timeout. Only time a handshake or an unanswered ping.
+    if (this.waitingSince !== undefined) {
+      if (Date.now() - this.waitingSince > 35000) {
+        const stale = this.ws
+        this.dropped(stale, 1006)
+        stale.close()
+      }
+      return
+    }
+    if (this.send({ type: 'ping' })) this.waitingSince = Date.now()
   }
   private connect = () => {
     clearTimeout(this.timeout)
@@ -37,11 +46,11 @@ export class OfficeSocket {
     url.searchParams.set('account', this.account)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = (this.ws = new WebSocket(url))
-    this.lastSeen = Date.now()
+    this.waitingSince = Date.now()
     ws.onmessage = ({ data }) => {
-      if (this.closed) return
-      this.lastSeen = Date.now()
+      if (this.closed || this.ws !== ws) return
       const event: ServerEvent = JSON.parse(data)
+      if (this.connected || event.type === 'init') this.waitingSince = undefined
       if (event.type === 'disconnect') {
         this.dispose()
         this.lost(event.code)
@@ -53,15 +62,16 @@ export class OfficeSocket {
       }
       this.receive(event)
     }
-    ws.onclose = ({ code }) => {
-      if (this.closed) return
-      this.connected = false
-      this.ws = undefined
-      this.lost(code)
-      if (this.closed) return
-      this.timeout = window.setTimeout(this.connect, this.backoff)
-      this.backoff = Math.min(15000, this.backoff * 2)
-    }
+    ws.onclose = ({ code }) => this.dropped(ws, code)
+  }
+  private dropped(ws: WebSocket, code: number) {
+    if (this.closed || this.ws !== ws) return
+    this.connected = false
+    this.ws = undefined
+    this.lost(code)
+    if (this.closed) return
+    this.timeout = window.setTimeout(this.connect, this.backoff)
+    this.backoff = Math.min(15000, this.backoff * 2)
   }
   dispose() {
     this.closed = true
