@@ -166,3 +166,12 @@ test('回転中に連続で押しても指定した方向のまま1周し、リ�
     expect(orbit.advance(Math.PI, 0.36)).toBe(false)
   }
 })
+
+test('回転中に保存済みの向きが復元されたら最短の向きへ滑らかに戻る', () => {
+  const orbit = new CameraOrbit(quarterTurn)
+  const target = orbit.turn(1)
+  expect(orbit.advance(target, 0.5)).toBe(true)
+  expect(orbit.yaw).toBeCloseTo(1.5 * quarterTurn)
+  expect(orbit.advance(quarterTurn, 0.5)).toBe(true)
+  expect(orbit.yaw).toBeCloseTo(1.25 * quarterTurn)
+})

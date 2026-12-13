@@ -88,3 +88,32 @@ test('配信対象は距離、集中中、カメラの購読上限を各メデ�
   expect(outgoingTo({ ...sender, presence: 'away' }, viewer, people)).toEqual(off)
   expect(outgoingTo(sender, sender, people)).toEqual(off)
 })
+
+test('ミュート中も映像と画面共有を独立して配信し、離席中の近い人を枠に数えない', () => {
+  const source = {
+    id: 's',
+    presence: 'ok' as const,
+    audio: false,
+    video: true,
+    share: true,
+    x: 2,
+    z: 5,
+  }
+  const viewer = { ...source, id: 'v', x: 0 }
+  const away = { ...viewer, id: 'a', presence: 'away' as const }
+  const farther = { ...source, id: 'b', x: 3 }
+  expect(outgoingTo(source, viewer, [viewer, away, farther, source])).toEqual({
+    audio: false,
+    video: true,
+    share: true,
+  })
+  const silent = { ...source, audio: true, video: false, share: false }
+  expect(outgoingTo(silent, viewer, [silent, viewer])).toEqual({
+    audio: true,
+    video: false,
+    share: false,
+  })
+  expect(spatialAudio(2, 2, Math.PI / 4).pan).toBeCloseTo(0)
+  expect(spatialAudio(3, 4, 0).pan).toBeCloseTo(0.6)
+  expect(spatialAudio(0.25, 0, 0).pan).toBeCloseTo(0.25)
+})
