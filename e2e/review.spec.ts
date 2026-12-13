@@ -39,7 +39,7 @@ test('機器の許可待ちに切り替えた場合は最新の要求だけを�
   expect(result).toEqual({ selected: true, active: false, states: ['ended', 'ended', 'ended'] })
 })
 
-test('設定保存中に開いたチャットとズーム、取得できない機器IDを維持する', async ({ page }) => {
+test('連続保存で最後の画質とズーム、チャット、取得できない機器IDを維持する', async ({ page }) => {
   const initial = await page.request.get('/api/session')
   const session = await initial.json()
   const settings = { ...session.user.settings, mic: 'saved-mic', camera: 'saved-camera' }
@@ -74,6 +74,10 @@ test('設定保存中に開いたチャットとズーム、取得できない�
   await request
   try {
     await button('閉じる').click()
+    await button('設定').click()
+    await page.locator('select[name=quality]').selectOption('high')
+    await button('保存').click()
+    await button('閉じる').click()
     await button('拡大').click()
     await button('チャット').click()
   } finally {
@@ -85,7 +89,7 @@ test('設定保存中に開いたチャットとズーム、取得できない�
       mic: 'saved-mic',
       camera: 'saved-camera',
       distance: settings.distance - 3,
-      quality: 'low',
+      quality: 'high',
     })
   await expect(page.locator('#compose')).toBeVisible()
 })
@@ -111,4 +115,24 @@ test('入室の保存中にログアウトしても再入室しない', async ({
   await (await response).finished()
   await expect(page.getByRole('link', { name: 'デモにログイン' })).toBeVisible()
   await expect(page.locator('#videos')).toHaveCount(0)
+})
+
+test('保存に失敗したら確定済みの画質に戻し、HTMLエラーでも再試行を案内する', async ({ page }) => {
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const quality = page.locator('select[name=quality]')
+  await button('設定').click()
+  const before = await quality.inputValue()
+  await quality.selectOption('low')
+  await page.route(
+    '**/api/profile',
+    (route) =>
+      route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad Gateway</h1>' }),
+    { times: 1 },
+  )
+  await button('保存').click()
+  await expect(page.locator('#notice')).toContainText('もう一度お試しください')
+  await button('閉じる').click()
+  await button('設定').click()
+  await expect(quality).toHaveValue(before)
 })

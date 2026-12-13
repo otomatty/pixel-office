@@ -97,6 +97,7 @@ async function start() {
   if (query.has('denied') || invite || !session.user) return login(query.has('denied'))
   await loadAvatars()
   me = session.user
+  confirmedSettings = { ...me.settings }
   if (me.first) editAvatar(me, prepare)
   else if (demo && !query.has('ready')) await enter()
   else prepare()
@@ -447,30 +448,42 @@ function renderVideos() {
   )
     closePanel()
 }
-// Serialize writes so a debounced camera save includes the last confirmed form edits.
+// Keep the editor and camera on the latest local values. Queue immutable
+// snapshots in submission order; an acknowledgement never rewrites the view.
 let settingsQueue = Promise.resolve()
+let confirmedSettings: Settings | undefined
+let latestSave = 0
+
+function applySettings(next: Settings) {
+  const previous = { ...me.settings }
+  Object.assign(me.settings, next)
+  view?.refresh()
+  for (const kind of ['mic', 'camera'] as const) {
+    if (previous[kind] !== next[kind]) void media.switchDevice(kind, next[kind])
+  }
+}
+
 function saveSettings(draft: Settings) {
   clearTimeout(settingsTimer)
   const session = generation
-  const current = me.settings
-  const before = { ...current }
-  const changes = (Object.keys(before) as (keyof Settings)[]).filter(
-    (key) => draft[key] !== before[key],
-  )
+  const revision = ++latestSave
+  const snapshot = { ...draft }
+  if (draft !== me.settings) applySettings(snapshot)
   const write = settingsQueue.then(async () => {
-    const settings = { ...current }
-    for (const key of changes) {
-      if (current[key] === before[key]) Object.assign(settings, { [key]: draft[key] })
-    }
-    await api('profile', 'PATCH', { settings })
-    if (session !== generation) return
-    for (const key of changes) {
-      if (current[key] === before[key]) Object.assign(current, { [key]: settings[key] })
-    }
-    if (changes.length) view?.refresh()
-    for (const kind of ['mic', 'camera'] as const) {
-      if (changes.includes(kind) && current[kind] !== before[kind])
-        void media.switchDevice(kind, current[kind])
+    try {
+      await api('profile', 'PATCH', { settings: snapshot })
+      confirmedSettings = snapshot
+    } catch (error) {
+      if (session === generation && revision === latestSave && confirmedSettings) {
+        // Preserve direct camera or device changes made while waiting for the response.
+        const restored = { ...me.settings }
+        for (const key of Object.keys(snapshot) as (keyof Settings)[]) {
+          if (restored[key] === snapshot[key])
+            Object.assign(restored, { [key]: confirmedSettings[key] })
+        }
+        applySettings(restored)
+      }
+      throw error
     }
   })
   settingsQueue = write.catch(() => {})
