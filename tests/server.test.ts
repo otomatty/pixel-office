@@ -323,3 +323,35 @@ test('着席中に設定や位置を保存しても次回は席のそばの歩�
     expect(saved.seat).toBeFalsy()
   }
 })
+
+test('期限切れの受信者は休止から復帰した直後も配信対象外になる', () => {
+  const now = Date.now()
+  const sockets = ['sender', 'expired', 'active'].map((id, index) => ({
+    id,
+    events: [] as ServerEvent[],
+    readyState: WebSocket.OPEN,
+    send(value: string) {
+      this.events.push(JSON.parse(value))
+    },
+    close() {},
+    deserializeAttachment() {
+      return {
+        player: { id, presence: 'ok' },
+        expires: now + [30000, -1, 20000][index],
+        knocked: 0,
+      }
+    },
+  }))
+  const room = new Room({
+    storage: { sql: { exec() {} } },
+    getTags: (socket: { id: string }) => [socket.id],
+    getWebSockets: () => sockets,
+  } as unknown as DurableObjectState)
+  room.receive(room.peers.get('sender')!.socket, JSON.stringify({ type: 'reaction', emoji: '👋' }))
+  expect(sockets[1].events).toEqual([{ type: 'disconnect', code: 4001 }])
+  expect(sockets[2].events).toEqual([
+    { type: 'leave', id: 'expired' },
+    { type: 'reaction', from: 'sender', emoji: '👋' },
+  ])
+  expect(room.nextExpiry(now + day)).toBe(now + 20000)
+})

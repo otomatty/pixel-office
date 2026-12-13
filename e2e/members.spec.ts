@@ -95,3 +95,33 @@ test('Google ログインの準備不足、認証失敗、招待対象外を区�
     await expect(page.getByRole('link', { name: 'Google でログイン' })).toBeVisible()
   }
 })
+
+test('別タブでアカウントが変わったら、古いタブの保存と再接続を拒否する', async ({ page }) => {
+  await page.goto('/?ready')
+  const enter = page.getByRole('button', { name: 'オフィスに入る' })
+  await expect(enter).toBeVisible()
+  const original = (await (await page.request.get('/api/session')).json()).user
+  const origin = new URL(page.url()).origin
+  const headers = { Origin: origin }
+  const response = await page.request.post('/api/members', {
+    headers,
+    data: { email: crypto.randomUUID() + '@example.org' },
+  })
+  const { link } = await response.json()
+  const second = await page.context().newPage()
+  try {
+    await second.goto('/api/login' + new URL(link, origin).search)
+    await expect(second.getByText('アバターを作る', { exact: true })).toBeVisible()
+    const next = (await (await page.request.get('/api/session')).json()).user
+    expect(next.id).not.toBe(original.id)
+    expect((await page.request.get('/api/ws?account=' + original.id, { headers })).status()).toBe(
+      401,
+    )
+    await page.locator('select[name=presence]').selectOption('focus')
+    await enter.click()
+    await expect(page.getByText('ログインが必要です', { exact: true })).toBeVisible()
+    expect((await (await page.request.get('/api/session')).json()).user).toEqual(next)
+  } finally {
+    await second.close()
+  }
+})

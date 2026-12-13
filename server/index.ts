@@ -49,7 +49,16 @@ export class Office extends DurableObject<Env> {
     return json(data)
   }
 
-  private login(user: Profile, response: Response) {
+  private endSession(token: string) {
+    if (!token) return
+    this.store.logout(token)
+    for (const peer of this.room.peers.values()) {
+      if (peer.token === token) this.room.revoke(peer.player.id)
+    }
+  }
+
+  private login(user: Profile, response: Response, previous = '') {
+    this.endSession(previous)
     const lifetime = this.demo ? day : sessionLifetime
     const token = this.store.login(user.id, lifetime)
     const secure = this.demo ? '' : '; Secure'
@@ -68,21 +77,20 @@ export class Office extends DurableObject<Env> {
   }
 
   private async ensureAlarm() {
-    if ((await this.ctx.storage.getAlarm()) === null)
-      await this.ctx.storage.setAlarm(Date.now() + day)
+    const scheduled = await this.ctx.storage.getAlarm()
+    const due = this.room.nextExpiry(Date.now() + day)
+    if (scheduled === null || due < scheduled) await this.ctx.storage.setAlarm(due)
   }
 
   async alarm() {
     this.store.cleanup(this.demo)
-    for (const { player, expires } of this.room.peers.values()) {
-      if (expires <= Date.now()) this.room.revoke(player.id)
-    }
+    this.room.revokeExpired()
     if (
       this.ctx.storage.sql
         .exec('SELECT 1 FROM chat UNION ALL SELECT 1 FROM sessions LIMIT 1')
         .toArray().length
     ) {
-      await this.ctx.storage.setAlarm(Date.now() + day)
+      await this.ctx.storage.setAlarm(this.room.nextExpiry(Date.now() + day))
     }
   }
 
@@ -93,7 +101,9 @@ export class Office extends DurableObject<Env> {
   private async authenticate(req: Request, url: URL) {
     if (this.demo) {
       const user = this.store.demo(cookie(req, 'pixel-account'), url.searchParams.get('invite'))
-      return user ? this.login(user, redirect('/')) : redirect('/?denied=1')
+      return user
+        ? this.login(user, redirect('/'), cookie(req, this.cookieKey))
+        : redirect('/?denied=1')
     }
     if (!loginConfigured(this.env)) return redirect('/?auth=setup')
     if (url.pathname === '/api/login') return startGoogle(url.origin, this.env)
@@ -105,7 +115,7 @@ export class Office extends DurableObject<Env> {
       user ? '/' : failure,
       '__Host-oauth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0',
     )
-    return user ? this.login(user, response) : response
+    return user ? this.login(user, response, cookie(req, this.cookieKey)) : response
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -130,6 +140,7 @@ export class Office extends DurableObject<Env> {
       }
     }
 
+    this.room.revokeExpired()
     const token = cookie(req, this.cookieKey)
     const session = this.store.session(token)
     const user = session?.user
@@ -141,9 +152,14 @@ export class Office extends DurableObject<Env> {
       }
       return this.session(user)
     }
+    // Tabs share cookies. Never apply an old tab's actions to a newly signed-in
+    // account. The expected public member ID is a consistency check only.
+    const expected =
+      path === '/api/ws' ? url.searchParams.get('account') : req.headers.get('X-Pixel-Account')
+    if (expected && expected !== user?.id)
+      return error(401, 'アカウントを確認して再入室してください。')
     if (path === '/api/logout' && method === 'POST') {
-      this.store.logout(token)
-      if (user && this.room.peers.get(user.id)?.token === token) this.room.revoke(user.id)
+      this.endSession(token)
       const response = json({ ok: true })
       response.headers.append(
         'Set-Cookie',
@@ -156,7 +172,9 @@ export class Office extends DurableObject<Env> {
     if (path === '/api/ws' && method === 'GET') {
       if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return error(426, 'WebSocket 接続が必要です。')
-      return this.room.connect(user, token, session.expires)
+      const connection = this.room.connect(user, token, session.expires)
+      this.ctx.waitUntil(this.ensureAlarm())
+      return connection
     }
     if (path === '/api/profile' && method === 'PATCH') {
       if (input.settings !== undefined) {

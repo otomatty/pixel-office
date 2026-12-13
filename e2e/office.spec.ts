@@ -81,7 +81,7 @@ test('別のブラウザに移動・ノック・在席状況・チャットが�
 
 test('画質とカメラを保存し、通信断の後も同じユーザーで状態を更新できる', async ({ page }) => {
   const connections: WebSocketRoute[] = []
-  await page.routeWebSocket('**/api/ws', (socket) => {
+  await page.routeWebSocket('**/api/ws*', (socket) => {
     const server = socket.connectToServer()
     server.onMessage((data) => {
       if (JSON.parse(String(data)).type === 'init') connections.push(socket)
@@ -235,7 +235,7 @@ test('応答前のキャンセルと回線切断で席を解放し、遅れた�
   const sockets: WebSocketRoute[] = []
   let release: (() => void) | undefined
   let hold = true
-  await page.routeWebSocket('**/api/ws', (socket) => {
+  await page.routeWebSocket('**/api/ws*', (socket) => {
     const server = socket.connectToServer()
     server.onMessage((data) => {
       const event: ServerEvent = JSON.parse(String(data))

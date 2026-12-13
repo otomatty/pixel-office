@@ -33,6 +33,7 @@ import {
   action,
   api,
   badge,
+  bindAccount,
   brand,
   closePanel,
   closePopup,
@@ -142,6 +143,7 @@ async function start() {
     return login(session.loginReady === false ? 'setup' : failure)
   await loadAvatars()
   me = session.user
+  bindAccount(me.id, () => lost(4001))
   confirmedSettings = { ...me.settings }
   if (me.first) editAvatar(me, prepare)
   else if (demo && !query.has('ready')) await enter()
@@ -259,7 +261,7 @@ async function enter(save = false) {
     clearInterval(meterTimer)
     hud()
     mediaChanged()
-    socket = new OfficeSocket(receive, lost)
+    socket = new OfficeSocket(me.id, receive, lost)
   } finally {
     entering = false
   }
@@ -329,8 +331,8 @@ function receive(event: ServerEvent) {
       const initial = event.players.find((p) => p.id === me.id)
       // The server moves a newly arrived player out of occupied spaces.
       // On reconnection keep the latest local position, including offline movement.
-      if (firstJoin && initial)
-        Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir, seat: null })
+      if (!initial) return lost(4001)
+      if (firstJoin) Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir, seat: null })
       firstJoin = false
       others = new Map(event.players.filter((p) => p.id !== me.id).map((p) => [p.id, p]))
       messages = event.messages

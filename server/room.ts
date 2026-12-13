@@ -56,6 +56,17 @@ export class Room {
     }
   }
 
+  nextExpiry(limit: number) {
+    for (const peer of this.peers.values()) limit = Math.min(limit, peer.expires)
+    return limit
+  }
+
+  revokeExpired(now = Date.now()) {
+    for (const { player, expires } of this.peers.values()) {
+      if (expires <= now) this.revoke(player.id)
+    }
+  }
+
   private broadcast(event: ServerEvent, skip?: WebSocket) {
     for (const { socket } of this.peers.values()) if (socket !== skip) send(socket, event)
   }
@@ -152,11 +163,12 @@ export class Room {
   }
 
   receive(socket: WebSocket, raw: string | ArrayBuffer) {
+    const now = Date.now()
+    // Timers can fire late after hibernation. Check recipients as well as the sender.
+    this.revokeExpired(now)
     const [from] = this.ctx.getTags(socket)
     const peer = this.peers.get(from)
     if (!peer || peer.socket !== socket) return
-    const now = Date.now()
-    if (now >= peer.expires) return this.revoke(from)
     if (typeof raw !== 'string' || raw.length > 32768) return
     if (now - peer.window >= 1000) Object.assign(peer, { window: now, received: 0, posts: 0 })
     if (++peer.received > 120) return

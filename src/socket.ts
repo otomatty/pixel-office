@@ -10,6 +10,7 @@ export class OfficeSocket {
   private closed = false
   connected = false
   constructor(
+    private account: string,
     private receive: (event: ServerEvent) => void,
     private lost: (code: number) => void,
   ) {
@@ -33,6 +34,7 @@ export class OfficeSocket {
     clearTimeout(this.timeout)
     if (this.closed || this.ws) return
     const url = new URL('/api/ws', location.href)
+    url.searchParams.set('account', this.account)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = (this.ws = new WebSocket(url))
     this.lastSeen = Date.now()
