@@ -116,7 +116,8 @@ try {
     )
   }
   const body = 'ローカルの同時接続テスト'
-  clients[49].send({ type: 'chat', body })
+  const chat = { type: 'chat', id: crypto.randomUUID(), body } as const
+  clients[49].send(chat)
   await waitFor(
     () =>
       clients.every((peer) =>
@@ -129,6 +130,35 @@ try {
       ),
     'chat to reach all 50 clients',
   )
+  clients[49].send(chat)
+  await waitFor(
+    () => clients[49].events.filter((e) => e.type === 'chat').length === 2,
+    'chat retry acknowledged',
+  )
+  // Request the only screen slot concurrently. This checks arbitration,
+  // not media traffic or the ability of a computer to encode 49 streams.
+  for (const client of clients) client.send({ type: 'share', request: 1, active: true })
+  await waitFor(
+    () => clients.every((c) => c.events.some((e) => e.type === 'share')),
+    'all share decisions',
+  )
+  const presenters = clients.filter((c) => c.events.some((e) => e.type === 'share' && e.accepted))
+  assert.equal(presenters.length, 1)
+  const [presenter] = presenters
+  presenter.send({ type: 'share', request: 2, active: false })
+  await waitFor(
+    () =>
+      clients.every(
+        (c) =>
+          c === presenter ||
+          c.events.some(
+            (e) => e.type === 'update' && e.id === presenter.id && e.patch.share === false,
+          ),
+      ),
+    'screen release to all peers',
+  )
+  for (const client of clients.slice(0, 49))
+    assert.equal(client.events.filter((e) => e.type === 'chat').length, 1)
   // Send all requests before waiting for any responses. The room must
   // choose a single owner even when all fifty browsers pick the same chair.
   const claim = (index: number, seat: (typeof seats)[number], request: number) => {
@@ -164,7 +194,7 @@ try {
   )
   assert(clients.every((peer) => peer.socket.readyState === WebSocket.OPEN))
   console.log(
-    '50 connected, 51st rejected (4003), 3 × 49 position deliveries, 50 chat deliveries, one winner for a contested seat and 45 seats filled.',
+    '50 connected, 51st rejected (4003), 3 × 49 position deliveries, 50 chat deliveries without duplicate broadcasts, one screen presenter, one winner for a contested seat and 45 seats filled.',
   )
 } finally {
   for (const socket of sockets) socket.close()

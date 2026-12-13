@@ -8,6 +8,7 @@ const root = '.cloudflare/output/v1/workers/default/'
 const {
   name,
   compatibilityDate,
+  assets,
   exports,
   env,
   manifest: { mainModule },
@@ -25,10 +26,11 @@ const settings = {
 }
 for (const key of Object.keys(settings)) assert.equal(env[key].type, 'secret')
 
-async function provider(request) {
+async function provider(request, worker) {
   if (request.url === 'https://oauth2.googleapis.com/token') {
     const form = new URLSearchParams(await request.text())
-    assert.equal(form.get('redirect_uri'), origin + '/api/callback')
+    const callback = form.get('redirect_uri')
+    assert([origin, (await worker.ready).origin].some((url) => callback === url + '/api/callback'))
     assert.equal(form.get('client_secret'), settings.GOOGLE_CLIENT_SECRET)
     assert(form.get('code_verifier'))
     if (form.get('code') === 'failure') return new Response(null, { status: 503 })
@@ -48,6 +50,7 @@ async function office(bindings, run) {
         config: {
           name,
           compatibilityDate,
+          assets: { ...assets, hasUserWorker: true, directory: root + 'assets' },
           exports,
           manifest: { mainModule, modules: { [mainModule]: { type: 'esm', contents } } },
           env: Object.fromEntries(values.map(([key, value]) => [key, { type: 'text', value }])),
@@ -60,6 +63,24 @@ async function office(bindings, run) {
     ],
   })
   try {
+    const home = await worker.dispatchFetch(origin + '/?invite=1')
+    assert.equal(home.status, 200)
+    assert.match(home.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
+    assert.equal(home.headers.get('Referrer-Policy'), 'no-referrer')
+    assert.match(home.headers.get('Permissions-Policy') ?? '', /camera=\(self\)/)
+    const script = (await home.text()).match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
+    assert(script)
+    const bundle = await worker.dispatchFetch(origin + script)
+    assert.equal(bundle.status, 200)
+    assert.match(bundle.headers.get('Cache-Control') ?? '', /immutable/)
+    await bundle.arrayBuffer()
+    const session = await worker.dispatchFetch(origin + '/api/session')
+    assert.equal(session.headers.get('Cache-Control'), 'no-store')
+    await session.json()
+    if (bindings === settings && process.argv.includes('--browser')) {
+      const { smoke } = await import('./production-browser.mjs')
+      await smoke((await worker.ready).origin, owner)
+    }
     await run((path, cookie = '', method = 'GET', body) =>
       worker.dispatchFetch(origin + '/api/' + path, {
         redirect: 'manual',

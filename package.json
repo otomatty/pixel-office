@@ -6,7 +6,8 @@
     "dev": "CLOUDFLARE_CF_FETCH_ENABLED=false vp dev",
     "build": "vp build",
     "deploy": "cf deploy",
-    "check": "tsc -p tsconfig.json && tsc -p server/tsconfig.json",
+    "check": "tsc -p tsconfig.json && tsc -p server/tsconfig.json && tsc -p scripts/tsconfig.json",
+    "preflight": "bun scripts/preflight.ts",
     "test:production": "bun run build && node tests/production.mjs",
     "test": "bun test tests",
     "e2e": "playwright test"
