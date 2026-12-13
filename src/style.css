@@ -967,3 +967,9 @@ article.pending p {
 article.pending button + button {
   margin-left: 8px;
 }
+.device-check .btn {
+  flex-shrink: 0;
+}
+.device-check meter {
+  min-width: 30px;
+}

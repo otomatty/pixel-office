@@ -19,8 +19,10 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
 } from 'lucide'
 import type { OfficeView } from './view'
+import { supportsFloor, unavailable } from './readiness'
 import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
@@ -143,29 +145,49 @@ async function start() {
   me = session.user
   bindAccount(me.id, () => lost(4001))
   confirmedSettings = { ...me.settings }
+  if (!supportsFloor()) return floorUnavailable()
   if (me.first) editAvatar(me, prepare)
   else if (demo && !query.has('ready')) await enter()
   else prepare()
+}
+function floorUnavailable() {
+  welcome(
+    'フロアを表示できません',
+    `
+    <p>3D オフィスには WebGL 2 が必要です。PC の Chrome または Edge を最新版に更新し、ブラウザのグラフィック アクセラレーションを有効にして再起動してください。</p>
+    ${action('reload', '再読み込み', '再読み込み', 'btn primary full')}
+    ${action('logout', 'ログアウト', 'ログアウト', 'row center')}`,
+  )
 }
 function initMedia() {
   media = new OfficeMedia({
     send: (to, data) => socket?.send({ type: 'signal', to, data }),
     requestShare: (request, active) => socket?.send({ type: 'share', request, active }) ?? false,
     change: mediaChanged,
-    error: tip,
+    error: (message) => {
+      const alert = $('#device-error')
+      if (!alert || !panel.hidden) return tip(message)
+      alert.textContent = message
+      alert.hidden = false
+    },
     iceServers,
   })
 }
 
 function prepare() {
   if (!media) initMedia()
+  const limits = [
+    ...new Set((['mic', 'camera', 'share'] as const).map(unavailable).filter(Boolean)),
+  ]
   welcome(
     '入室の準備',
     `
     <div class="person">${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}</div>
     ${iceInvalid ? '<p class="warning">通話の中継設定に問題があります。直接接続できない相手には音声・映像が届きません。管理者にご連絡ください。</p>' : ''}
+    ${limits.length ? '<p class="warning">' + limits.join(' ') + ' チャットは利用できます。</p>' : ''}
     <div id="preview"></div>
-    <div class="device-check">${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}<meter aria-label="マイク入力" min="0" max="1" value="0"></meter></div>
+    <div class="device-check">${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}<meter aria-label="マイク入力" min="0" max="1" value="0"></meter>${action('speaker', 'テスト音を再生', icon(Volume2, 17) + ' テスト音', 'btn small')}</div>
+    <p id="device-error" role="alert" class="warning" hidden></p>
     ${deviceFields}
     <label class="field">在席状況<select name="presence">${Object.entries(presenceNames)
       .map(([k, label]) => '<option value="' + k + '">' + label + '</option>')
@@ -177,6 +199,7 @@ function prepare() {
   for (const kind of ['camera', 'mic'] as const) {
     const select = $<HTMLSelectElement>('select[name=' + kind + ']', ui)
     select.onchange = () => {
+      $('#device-error').hidden = true
       me.settings[kind] = select.value
       void media.switchDevice(kind, select.value)
     }
@@ -443,11 +466,13 @@ function mediaChanged() {
     ['share', media.share, media.share ? '画面共有を停止' : '画面共有を開始', MonitorUp],
   ] as const
   for (const [kind, on, title, image] of controls) {
-    const btn = $('[data-action=' + kind + ']', ui)
+    const btn = $<HTMLButtonElement>('[data-action=' + kind + ']', ui)
     if (!btn) continue
     btn.setAttribute('aria-label', title)
     btn.setAttribute('aria-pressed', String(on))
-    btn.title = title
+    const reason = !on && unavailable(kind)
+    btn.disabled = !!reason
+    btn.title = reason || title
     btn.innerHTML = icon(image, 24)
     btn.classList.toggle('active', on)
   }
@@ -745,6 +770,9 @@ async function dispatch(id: string) {
     case 'reset':
       view?.reset()
       break
+    case 'speaker':
+      media.testSpeaker()
+      break
     case 'mic':
     case 'camera':
     case 'share':
@@ -753,6 +781,7 @@ async function dispatch(id: string) {
         return tip('接続後に画面共有を開始してください。')
       if (id === 'share' && !media.share && team.some((p) => p !== me && p.share))
         return tip('すでに画面共有中のメンバーがいます')
+      if ($('#device-error')) $('#device-error').hidden = true
       await media.toggle(id, id === 'share' ? undefined : me.settings[id])
       break
     case 'reactions':
@@ -788,6 +817,10 @@ document.addEventListener('keydown', (e) => {
     if (popup.firstChild) closePopup()
     else if (!me?.first) closePanel()
   }
+})
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  if ($('#preview')) void loadDevices(me.settings, ui)
+  if (panel.dataset.page === 'settings') void loadDevices(me.settings, panel)
 })
 document.addEventListener('pointerdown', () => media?.resume())
 document.addEventListener('keydown', () => media?.resume(), { once: true })

@@ -1,7 +1,7 @@
 import { distance, spatialAudio, wantsVideo } from './proximity'
 import type { Player } from './types'
 
-type Device = 'mic' | 'camera' | 'share'
+import { deviceError, unavailable, type Device } from './readiness'
 type Videos = { camera?: MediaStream; share?: MediaStream }
 type Options = {
   send: (to: string, data: unknown) => void
@@ -250,6 +250,23 @@ export class OfficeMedia {
     this.refresh()
   }
 
+  testSpeaker() {
+    this.resume()
+    const context = this.context
+    if (!context) return this.options.error('この環境では音を再生できません。')
+    const tone = context.createOscillator()
+    const volume = context.createGain()
+    const now = context.currentTime
+    tone.frequency.setValueAtTime(523.25, now)
+    tone.frequency.setValueAtTime(659.25, now + 0.2)
+    volume.gain.setValueAtTime(0, now)
+    volume.gain.linearRampToValueAtTime(0.06, now + 0.03)
+    volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.65)
+    tone.connect(volume).connect(context.destination)
+    tone.start(now)
+    tone.stop(now + 0.7)
+  }
+
   async toggle(kind: Device, deviceId?: string) {
     if (this.live[kind] || this.pending[kind]) this.set(kind)
     else await this.open(kind, deviceId)
@@ -269,11 +286,10 @@ export class OfficeMedia {
     const key = (this.pending[kind] = Symbol())
     try {
       const devices = navigator.mediaDevices
-      if (!devices || (kind === 'share' && !devices.getDisplayMedia)) {
-        this.options.error('このブラウザまたは接続では利用できません。HTTPS で開いてください。')
-        return
-      }
-      const id = deviceId ? { ideal: deviceId } : undefined
+      const reason = unavailable(kind)
+      if (reason) return this.options.error(reason)
+      // Never substitute an unselected camera or microphone without consent.
+      const id = deviceId ? { exact: deviceId } : undefined
       const stream =
         kind === 'share'
           ? await devices.getDisplayMedia({
@@ -304,12 +320,11 @@ export class OfficeMedia {
         return
       }
       this.set(kind, stream)
-    } catch {
-      if (this.pending[kind] === key)
-        this.options.error(
-          { mic: 'マイク', camera: 'カメラ', share: '画面共有' }[kind] +
-            'を開始できません。機器とブラウザの許可を確認してください。',
-        )
+    } catch (error) {
+      if (this.pending[kind] === key) {
+        if (this.live[kind]) this.set(kind)
+        this.options.error(deviceError(kind, error))
+      }
     } finally {
       if (this.pending[kind] === key) delete this.pending[kind]
     }
