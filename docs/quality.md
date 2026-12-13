@@ -26,3 +26,31 @@ bun run test:coverage
 [集計スクリプト](../scripts/coverage.ts) では認証、入力検証、保存、通信、カメラ、経路探索、配信先判定の計測漏れも検出します。対象を移動・分割する場合は `required` も更新してください。ローカルでは `coverage/junit.xml` と `coverage/lcov.info` が出力され、Actions では14日間保存されます。
 
 [共通セットアップ](../.github/actions/setup/action.yml) は Bun のダウンロードキャッシュを OS、CPU、Bun のバージョン、ロックファイルごとに再利用し、依存関係を毎回ロックファイルからインストールします。Dependabot が週1回、Actions と Bun の依存関係の更新を提案します。CI にデプロイ権限はありません。
+
+## ミューテーションテスト
+
+[StrykerJS](https://stryker-mutator.io/docs/stryker-js/introduction/) が一度に1か所ずつ条件式や演算子を変更し、Bun のテストがその変更を検出できるかを調べます。テストが通ってしまった変更は HTML レポートの `Survived` から確認できます。
+
+```sh
+# 設定した8ファイルをすべて検証する
+bun run test:mutation
+
+# ブランチの分岐点から HEAD までに変更された対象を検証する
+MUTATION_BASE=origin/main bun run test:mutation
+```
+
+差分の判定にはローカルの Git 履歴を使います。未コミットの編集は対象選択に反映されないため、作業中の確認には全件実行を使ってください。
+
+[Mutation testing](../.github/workflows/mutation.yml) は PR では比較元ブランチのコミットを基準に、変更した対象ファイル全体を検証します。テスト、共通の型やレイアウト、依存関係、実行環境、ミューテーション設定の変更時は全件実行します。対象がなければその旨をジョブ概要に表示します。手動実行と毎日 02:17（日本時間）の定期実行も全件が対象です。定期実行はワークフローが main に入ってから始まります。
+
+| 検証対象 | 最低スコア |
+| --- | ---: |
+| 配信先・音量の判定 `src/proximity.ts` | 95% |
+| 設定・認証・入力検証・保存 `server/config.ts`、`server/google.ts`、`server/validation.ts`、`server/store.ts` | 90% |
+| 入退室・メッセージ `server/room.ts`、カメラ `src/camera.ts`、経路探索 `src/navigation.ts` | 80% |
+
+全体で80%以上、かつ各ファイルが上表の基準を満たす必要があります。[対象と最低スコア](../scripts/mutation-policy.ts) はコードで管理します。Stryker の計算に従い、テスト失敗で検出した変更（Killed）とタイムアウト（Timeout）を検出数に含めます。計測対象の欠落、実行エラー、テスト失敗で検出した変更が0件のファイルがあれば失敗します。
+
+- ジョブ概要にファイルごとの検出数、タイムアウト数、未検出数を出力します。成果物 `mutation-report` に HTML と JSON を14日間保存します。ローカルでは `reports/mutation/mutation.html` と `reports/mutation/mutation.json` に出力します。
+- 未検出の変更を確認し、実際に挙動が変わる場合は、その入力と期待する結果を単体テストに追加します。タイムアウトが増えた場合は無限ループか実行環境の遅延かも確認してください。
+- Bun は Stryker のコマンドランナーから呼び出します。計測コードを埋め込むと全45席の経路探索が長時間かかるため、`tests/seats.test.ts` は通常の単体テストで毎回実行し、ミューテーションでは `tests/navigation.test.ts` の短い経路で障害物、壁際、近道の判定を検証します。

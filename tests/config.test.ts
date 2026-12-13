@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { loginConfigured, parseIce } from '../server/config'
+import { loginConfigured, parseIce, validEmail } from '../server/config'
 
 test('初回管理者と OAuth の設定不足を検出する', () => {
   const env = {
@@ -61,5 +61,46 @@ test('ICE URL のホストとポートを検証し、角括弧付き IPv6 と省
     'turns:[2001:db8::1]:abc?transport=tcp',
   ]) {
     expect(parseIce(JSON.stringify([{ ...server, urls: [urls[0], invalid] }]))).toBeUndefined()
+  }
+})
+
+test('メールアドレスは254文字まで受け付け、認証設定の空白を検出する', () => {
+  const longest = 'a'.repeat(242) + '@example.org'
+  expect(validEmail(longest)).toBe(true)
+  for (const email of ['a' + longest, ' a@example.org', 'a@example.org ', 'x@@example.org']) {
+    expect(validEmail(email)).toBe(false)
+  }
+  const oauth = { GOOGLE_CLIENT_ID: 'client', ADMIN_EMAIL: '  a@example.org  ' }
+  expect(loginConfigured(oauth)).toBe(false)
+  expect(loginConfigured({ ...oauth, GOOGLE_CLIENT_SECRET: 'secret' })).toBe(true)
+  expect(loginConfigured({ ...oauth, GOOGLE_CLIENT_ID: ' ', GOOGLE_CLIENT_SECRET: 'secret' })).toBe(
+    false,
+  )
+})
+
+test('TURN の認証情報が片方でも欠落したり型が違ったりすると設定全体を拒否する', () => {
+  const valid = { urls: 'turn:example.org', username: 'test', credential: 'temporary' }
+  for (const key of ['username', 'credential']) {
+    for (const invalid of [undefined, '', null, 1, []]) {
+      expect(parseIce(JSON.stringify([valid, { ...valid, [key]: invalid }]))).toBeUndefined()
+    }
+  }
+  expect(parseIce('""')).toBeUndefined()
+})
+
+test('ICE URL はホスト全体と各ラベルの長さを検証し、末尾のドットは許可する', () => {
+  const label = 'a'.repeat(63)
+  const host = [label, label, label, 'b'.repeat(61)].join('.')
+  const urls = ['stun:' + host, 'stun:example.org.']
+  expect(parseIce(JSON.stringify([{ urls }]))).toEqual([{ urls }])
+  for (const invalid of [
+    'stun:' + host + 'b',
+    'stun:' + label + 'a.org',
+    'stun:abc-.org',
+    'xxxstun:example.org',
+    ['stun:example.org'],
+    123,
+  ]) {
+    expect(parseIce(JSON.stringify([{ urls: [invalid] }]))).toBeUndefined()
   }
 })

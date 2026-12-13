@@ -1,14 +1,12 @@
-import { createHash } from 'node:crypto'
-import { expect, test } from 'bun:test'
+import { expect, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { Room, placePlayer } from '../server/room'
-import { canWalk, spawn } from '../src/layout'
+import { canWalk, entrance, spawn } from '../src/layout'
 import { seats, seatedPosition } from '../src/seats'
 import type { Player, ServerEvent } from '../src/types'
 import { defaultAvatar, defaultSettings } from '../src/types'
 import { day, publicPlayer, Store } from '../server/store'
 import { readProfileBody, sanitizePatch, validAvatar, validSettings } from '../server/validation'
-import { googleIdentity, startGoogle } from '../server/google'
 
 // Exercise the actual SQLite queries using the synchronous subset of the Workers SQL API.
 function sqlStorage() {
@@ -110,26 +108,6 @@ test('WS patches only change allowed fields, enforce boundaries, and stop media 
   expect(validSettings(defaultSettings)).toBe(true)
 })
 
-test('Google OAuth requires matching browser state and S256 PKCE', async () => {
-  const credentials = { GOOGLE_CLIENT_ID: 'example', GOOGLE_CLIENT_SECRET: 'unused' }
-  const origin = 'https://office.example.org'
-  const response = await startGoogle(origin, credentials)
-  const params = new URL(response.headers.get('Location')!).searchParams
-  expect(params.get('redirect_uri')).toBe(origin + '/api/callback')
-  expect(params.get('code_challenge_method')).toBe('S256')
-  const oauth = response.headers.get('Set-Cookie')!
-  expect(oauth).toContain('HttpOnly; Secure; SameSite=Lax')
-  expect(oauth).toContain(params.get('state')!)
-  const verifier = oauth.split(';')[0].split('.')[1]
-  expect(params.get('code_challenge')).toBe(
-    createHash('sha256').update(verifier).digest('base64url'),
-  )
-  const callback = new Request(origin + '/api/callback?state=invalid&code=example', {
-    headers: { Cookie: oauth },
-  })
-  expect(await googleIdentity(callback, credentials)).toBeUndefined()
-})
-
 test('local demo allows isolated management trials, invited accounts keep normal permissions', () => {
   const db = database()
   const alice = db.demo('')!
@@ -155,41 +133,6 @@ test('fifty clients joining together land on separate walkable spots', () => {
     occupied.push(p)
   }
   expect(occupied[0]).toEqual(spawn)
-})
-
-test('Google OAuth exchanges a bound code and accepts only verified userinfo', async () => {
-  const credentials = { GOOGLE_CLIENT_ID: 'test', GOOGLE_CLIENT_SECRET: 'mock' }
-  const callback = (state: string) =>
-    new Request('https://office.example.org/api/callback?code=auth-code&state=' + state, {
-      headers: { Cookie: '__Host-oauth=nonce.verifier' },
-    })
-  const calls: string[] = []
-  let verified = false
-  const provider = async (input: RequestInfo | URL, options?: RequestInit) => {
-    calls.push(String(input))
-    if (String(input) === 'https://oauth2.googleapis.com/token') {
-      expect(options?.method).toBe('POST')
-      expect(Object.fromEntries(options?.body as URLSearchParams)).toEqual({
-        client_id: 'test',
-        client_secret: 'mock',
-        code: 'auth-code',
-        code_verifier: 'verifier',
-        grant_type: 'authorization_code',
-        redirect_uri: 'https://office.example.org/api/callback',
-      })
-      return Response.json({ access_token: 'mock-access-token' })
-    }
-    expect(String(input)).toBe('https://openidconnect.googleapis.com/v1/userinfo')
-    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer mock-access-token')
-    return Response.json({ ...member, email: member.email.toUpperCase(), email_verified: verified })
-  }
-  const fakeFetch = provider as typeof fetch
-  expect(await googleIdentity(callback('mismatch'), credentials, fakeFetch)).toBeUndefined()
-  expect(calls).toHaveLength(0)
-  expect(await googleIdentity(callback('nonce'), credentials, fakeFetch)).toBeUndefined()
-  verified = true
-  expect(await googleIdentity(callback('nonce'), credentials, fakeFetch)).toEqual(member)
-  expect(calls).toHaveLength(4)
 })
 
 test('profile size limit counts streamed bytes and cancels oversized bodies', async () => {
@@ -265,7 +208,12 @@ function connectedPair() {
   const db = new Store(sql)
   const users = [db.demo('')!, db.demo('')!]
   const sockets = users.map((user) => {
-    let state = { player: publicPlayer(user), expires: Date.now() + 60000 }
+    let state = {
+      player: publicPlayer(user),
+      expires: Date.now() + 60000,
+      saved: Date.now(),
+      knocked: 0,
+    }
     return {
       id: user.id,
       messages: [] as ServerEvent[],
@@ -310,6 +258,7 @@ test('着席は近くの空席だけに限定し、休止復帰・移動・退�
   for (const i of [0, 1]) send(i, move)
   expect(sit(0, 'invalid')).toEqual(denied)
   expect(sit(0)).toEqual(granted)
+  room = wake()
   const sitting = seatedPosition(seat)
   expect(player(0)).toMatchObject(sitting)
   expect(sockets[1].messages.at(-1)).toEqual({ type: 'update', id: users[0].id, patch: sitting })
@@ -317,6 +266,7 @@ test('着席は近くの空席だけに限定し、休止復帰・移動・退�
   send(0, { type: 'update', patch: { dir: 1, seat: null, audio: true } })
   expect(player(0)).toMatchObject({ ...sitting, audio: true })
   room.updateProfile({ ...users[0], ...player(0), name: 'テスト' })
+  expect(sockets[1].messages.at(-1)).toEqual({ type: 'join', player: player(0) })
   room = wake()
   expect(player(0)).toMatchObject({ ...sitting, name: 'テスト' })
   expect(sit(1)).toEqual(denied)
@@ -395,37 +345,33 @@ test('チャットの再送時は元の発言だけを確認し、別の投稿�
 })
 
 test('同時に画面共有を要求したときは一人だけが許可され、停止後に交代できる', () => {
-  const sockets = ['a', 'b'].map((id) => ({
-    id,
-    readyState: WebSocket.OPEN,
-    events: [] as ServerEvent[],
-    send(value: string) {
-      this.events.push(JSON.parse(value))
-    },
-    serializeAttachment() {},
-    deserializeAttachment() {
-      return {
-        player: { id, presence: 'ok', share: false },
-        expires: Date.now() + 60000,
-        saved: Date.now(),
-      }
-    },
-  }))
-  const room = new Room({
-    storage: { sql: { exec() {} } },
-    getTags: (socket: { id: string }) => [socket.id],
-    getWebSockets: () => sockets,
-  } as unknown as DurableObjectState)
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
+  const room = wake()
   const send = (id: string, request: number, active: boolean) =>
     room.receive(room.peers.get(id)!.socket, JSON.stringify({ type: 'share', request, active }))
-  send('a', 1, true)
-  send('b', 2, true)
-  expect(sockets[0].events.at(-1)).toEqual({ type: 'share', request: 1, accepted: true })
-  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 2, accepted: false })
-  expect(room.peers.get('b')!.player.share).toBe(false)
-  send('a', 3, false)
-  send('b', 4, true)
-  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 4, accepted: true })
+  send(a.id, 1, true)
+  expect(a.messages.at(-1)).toEqual({ type: 'share', request: 1, accepted: true })
+  send(a.id, 2, true)
+  expect(a.messages.at(-1)).toEqual({ type: 'share', request: 2, accepted: true })
+  send(b.id, 3, true)
+  expect(b.messages.at(-1)).toEqual({ type: 'share', request: 3, accepted: false })
+  const second = room.peers.get(b.id)!
+  room.receive(second.socket, JSON.stringify({ type: 'update', patch: { share: true } }))
+  expect(b.messages.slice(-2)).toEqual([
+    { type: 'update', id: b.id, patch: { share: false } },
+    { type: 'error', message: '別のメンバーが画面を共有しています。' },
+  ])
+  expect(second.player.share).toBe(false)
+  send(a.id, 4, false)
+  second.player.presence = 'focus'
+  send(b.id, 5, true)
+  expect(b.messages.at(-1)).toEqual({ type: 'share', request: 5, accepted: false })
+  second.player.presence = 'ok'
+  send(b.id, 6, true)
+  expect(b.messages.at(-1)).toEqual({ type: 'share', request: 6, accepted: true })
 })
 
 test('チャットの再送確認は本人だけに返し、不正な本文や ID では履歴を増やさない', () => {
@@ -448,7 +394,9 @@ test('チャットの再送確認は本人だけに返し、不正な本文や I
   expect(sender.messages).toEqual([echo, echo])
   chat('改変')
   expect(sender.messages.at(-1)).toMatchObject({ type: 'error', chatId: id })
-  chat('無効', 'bad-id')
+  for (const invalid of ['bad-id', 'x' + id, id + 'x', [id]]) {
+    room.receive(socket, JSON.stringify({ type: 'chat', id: invalid, body: '無効' }))
+  }
   expect(sender.messages).toHaveLength(3)
   for (const body of [' ', 'あ'.repeat(501)]) {
     const key = crypto.randomUUID()
@@ -489,7 +437,15 @@ test('不正なフレームを破棄し、在席中の近くの相手だけに�
   const peer = room.peers.get(sender.id)!
   const other = room.peers.get(recipient.id)!
   const ping = JSON.stringify({ type: 'ping' })
-  for (const raw of [new ArrayBuffer(1), '{', ping.padEnd(32769)]) room.receive(peer.socket, raw)
+  for (const raw of [
+    new ArrayBuffer(1),
+    '{',
+    'null',
+    '{"type":"update"}',
+    '{"type":"update","patch":{}}',
+    ping.padEnd(32769),
+  ])
+    room.receive(peer.socket, raw)
   expect(sender.messages).toEqual([])
   room.receive(peer.socket, ping.padEnd(32768))
   expect(sender.messages).toEqual([{ type: 'pong' }])
@@ -498,6 +454,7 @@ test('不正なフレームを破棄し、在席中の近くの相手だけに�
     room.receive(peer.socket, JSON.stringify({ type: 'signal', to, data }))
   signal(sender.id)
   signal('missing')
+  peer.player.x = 1
   other.player.x = peer.player.x + 8.51
   signal()
   other.player.x = peer.player.x + 8.5
@@ -510,4 +467,207 @@ test('不正なフレームを破棄し、在席中の近くの相手だけに�
   expect(sender.messages).toEqual([{ type: 'pong' }])
   signal()
   expect(recipient.messages).toEqual([{ type: 'signal', from: sender.id, data }])
+})
+
+test('同じ Google アカウントの二重登録を防ぎ、再入室時に視点を補正して配信を停止する', () => {
+  const db = database()
+  const admin = db.google(owner, '  OWNER@example.org  ')!
+  expect(db.invite(member.email)).toMatchObject({ name: 'guest', invited: true, admin: false })
+  expect(db.google({ ...member, sub: owner.sub }, owner.email)).toBeUndefined()
+  expect(db.members().map((m) => m.admin)).toEqual([true, false])
+  const user = db.google(member, owner.email)!
+  const token = db.login(user.id)
+  expect(db.session(token)?.user).toMatchObject(entrance)
+  db.save({
+    ...user,
+    settings: { ...user.settings, yaw: 1.48 },
+    audio: true,
+    video: true,
+    share: true,
+    speaking: true,
+  })
+  expect(db.session(token)?.user).toMatchObject({
+    settings: { yaw: Math.PI / 2 },
+    audio: false,
+    video: false,
+    share: false,
+    speaking: false,
+  })
+  const first = { id: 'a', body: 'A', from: admin.id, name: admin.name, time: Date.now() }
+  const second = { ...first, id: 'b', body: 'B' }
+  db.chat(first)
+  db.chat(second)
+  db.cleanup()
+  expect(db.members()).toHaveLength(2)
+  expect(db.history()).toEqual([first, second])
+})
+
+test('デモの初回名は重複せず、再訪時と招待からの入室時に権限を維持する', () => {
+  const db = database()
+  const demo = Array.from({ length: 11 }, () => db.demo('', '1')!)
+  expect(new Set(demo.map((p) => p.name)).size).toBe(11)
+  for (const user of demo) {
+    expect(user.name.trim().length).toBeGreaterThan(0)
+    expect(user.email).toEndWith('@demo.invalid')
+    expect(user.first).toBe(false)
+    expect(db.demo(user.id)).toEqual(user)
+  }
+  expect(demo[0].name).not.toStartWith('メンバー')
+  expect(demo[10].name).toMatch(/^メンバー[0-9a-f]{3}$/)
+  const invite = db.invite('a'.repeat(30) + '@example.org')!
+  expect(db.demo('', invite.id)).toMatchObject({ name: 'a'.repeat(24), admin: false })
+  const second = db.invite(member.email)!
+  expect(db.demo('', second.id)).toMatchObject({ name: 'guest', admin: false })
+})
+
+test('再接続時は旧接続を失効させ、位置を引き継いでも配信は再開しない。満員時は入室を拒否する', () => {
+  class Socket {
+    readyState = WebSocket.OPEN
+    tags: string[] = []
+    messages: ServerEvent[] = []
+    attachment: unknown
+    closed?: { code: number; reason: string }
+    send(raw: string) {
+      this.messages.push(JSON.parse(raw))
+    }
+    close(code: number, reason: string) {
+      this.closed = { code, reason }
+    }
+    serializeAttachment(state: unknown) {
+      this.attachment = structuredClone(state)
+    }
+    deserializeAttachment() {
+      return this.attachment
+    }
+  }
+  class Pair {
+    0 = {}
+    1 = new Socket()
+  }
+  const sql = sqlStorage()
+  const sockets: Socket[] = []
+  const ctx = {
+    storage: { sql },
+    getWebSockets: () => sockets,
+    getTags: (socket: Socket) => socket.tags,
+    acceptWebSocket(socket: Socket, tags: string[]) {
+      socket.tags = tags
+      sockets.push(socket)
+    },
+  } as unknown as DurableObjectState
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocketPair')
+  Object.defineProperty(globalThis, 'WebSocketPair', { configurable: true, value: Pair })
+  try {
+    const room = new Room(ctx)
+    const alice = room.store.demo('')!
+    const bob = room.store.demo('')!
+    const expires = Date.now() + 60000
+    const connect = (user: typeof alice) => {
+      const response = room.connect({ ...user }, user.id, expires)
+      expect(response.status).toBe(101)
+      const socket = sockets.at(-1)!
+      expect(socket.tags).toEqual([user.id])
+      return socket
+    }
+    const old = connect(alice)
+    expect(old.messages).toEqual([{ type: 'init', players: [publicPlayer(alice)], messages: [] }])
+    const member = connect(bob)
+    const other = room.peers.get(bob.id)!.player
+    expect(other.x).not.toBe(alice.x)
+    expect(old.messages.at(-1)).toEqual({ type: 'join', player: other })
+    expect(member.messages).toHaveLength(1)
+    const stale = room.peers.get(alice.id)!.socket
+    const patch = { z: 2, dir: 1, audio: true, video: true, share: true, speaking: true }
+    room.receive(stale, JSON.stringify({ type: 'update', patch }))
+    const current = connect(alice)
+    expect(old.messages.at(-1)).toEqual({ type: 'disconnect', code: 4002 })
+    expect(old.closed).toEqual({ code: 4002, reason: 'replaced' })
+    expect(current.attachment).toMatchObject({
+      player: { ...publicPlayer(alice), z: 2, dir: 1 },
+      expires,
+    })
+    room.receive(stale, '{"type":"ping"}')
+    expect(old.messages.at(-1)?.type).toBe('disconnect')
+    room.close(stale)
+    expect(room.peers.size).toBe(2)
+    room.revoke(alice.id)
+    expect(current.closed).toEqual({ code: 4001, reason: 'revoked' })
+
+    // Simulate 50 already connected members after hibernation.
+    sockets.length = 0
+    for (let i = 0; i < 50; i++) {
+      const socket = new Socket()
+      socket.serializeAttachment({ player: { ...publicPlayer(alice), id: String(i) }, expires })
+      sockets.push(socket)
+    }
+    const full = new Room(ctx)
+    full.connect(alice, 'token', expires)
+    const rejected = sockets.at(-1)!
+    expect(rejected.messages).toEqual([
+      { type: 'error', message: 'オフィスが満員です。' },
+      { type: 'disconnect', code: 4003 },
+    ])
+    expect(rejected.closed).toEqual({ code: 4003, reason: 'full' })
+    expect(full.peers.size).toBe(50)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'WebSocketPair', original)
+    else Reflect.deleteProperty(globalThis, 'WebSocketPair')
+  }
+})
+
+test('移動は10秒間隔と退出時に保存し、在席・アバター変更はすぐに保存する', () => {
+  const now = Date.now()
+  setSystemTime(now)
+  try {
+    const {
+      sockets: [sender],
+      wake,
+    } = connectedPair()
+    const room = wake()
+    const peer = room.peers.get(sender.id)!
+    const token = room.store.login(sender.id)
+    const saved = () => room.store.session(token)!.user
+    const update = (patch: unknown) =>
+      room.receive(peer.socket, JSON.stringify({ type: 'update', patch }))
+    setSystemTime(now + 9999)
+    update({ z: 2 })
+    expect(saved().z).toBe(spawn.z)
+    setSystemTime(now + 10000)
+    update({ z: 3 })
+    expect(saved().z).toBe(3)
+    update({ z: 4 })
+    expect(saved().z).toBe(3)
+    update({ presence: 'away' })
+    expect(saved()).toMatchObject({ z: 4, presence: 'away' })
+    const avatar = { ...defaultAvatar, hair: 5 }
+    update({ avatar })
+    expect(saved().avatar).toEqual(avatar)
+    update({ z: 5 })
+    room.close(peer.socket)
+    expect(saved().z).toBe(5)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test('不正な共有・着席要求は無視し、処理するメッセージは毎秒120件に制限する', () => {
+  const {
+    sockets: [sender, other],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  const send = (event: unknown) => room.receive(peer.socket, JSON.stringify(event))
+  send({ type: 'share', request: 1.5, active: true })
+  send({ type: 'share', request: 1, active: 'true' })
+  send({ type: 'share', request: 1, active: false })
+  send({ type: 'sit', seat: seats[0].id, request: 'a' })
+  expect(sender.messages).toEqual([])
+  expect(other.messages).toEqual([])
+  peer.window -= 1000
+  for (let i = 0; i < 121; i++) send({ type: 'ping' })
+  expect(sender.messages).toHaveLength(120)
+  peer.window -= 1000
+  send({ type: 'ping' })
+  expect(sender.messages).toHaveLength(121)
 })

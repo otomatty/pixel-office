@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { canWalk, coffeeTableX, spawn, floorHeight } from '../src/layout'
+import { canWalk, spawn, floorHeight } from '../src/layout'
 import { route, clear } from '../src/navigation'
 import { seats, seatById, seatedPosition, standingPosition } from '../src/seats'
 
@@ -27,10 +27,6 @@ test('全45席に歩いて往復でき、通常移動では座面に入れない
 })
 
 test('机の角を数センチだけ横切る近道でも、往復ともに迂回する', () => {
-  const edge = { x: coffeeTableX, z: 1.55 }
-  expect(canWalk(edge.x, edge.z)).toBe(true)
-  expect(clear(edge, { ...edge, z: 1.75 })).toBe(true)
-  expect(clear(edge, { ...edge, z: 1.54 })).toBe(false)
   const start = { x: -1.75, z: 3.5 }
   const end = seatById('desk-0-1-1')!.exit
   for (const [a, b] of [
