@@ -19,7 +19,7 @@
   "dependencies": {
     "@fontsource-variable/noto-sans-jp": "^5.2.0",
     "@fontsource/pixelify-sans": "^5.2.0",
-    "lucide": "^0.577.0",
+    "lucide": "^1.89.0",
     "three": "0.187.0"
   },
   "devDependencies": {
