@@ -2,7 +2,16 @@ import * as THREE from 'three'
 import type { Finish } from './furniture'
 import { paint } from './canvas'
 import { density, parquet, rug } from './pixels'
-import { entrance, halfDepth, halfWidth, islands, plants, steps, stepRise } from './layout'
+import {
+  coffeeTableX,
+  entrance,
+  halfDepth,
+  halfWidth,
+  islands,
+  plants,
+  steps,
+  stepRise,
+} from './layout'
 
 const W = 2 * halfWidth,
   D = 2 * halfDepth
@@ -57,7 +66,7 @@ export function floorPlan() {
   }
   for (const [x, z] of plants) shadow(x, z, 0.77, 0.78)
   shadow(-10.85, 0.2, 1.35, 3.65)
-  shadow(-9, 0.2, 1.05, 2)
+  shadow(coffeeTableX, 0.2, 1.05, 2)
   shadow(-9.7, 3.85, 3.4, 1.4)
   shadow(13.85, -1.65, 1.7, 5.05)
   shadow(9.45, 1.5, 1.65, 1.4)

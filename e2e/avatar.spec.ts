@@ -242,6 +242,17 @@ test('原画8人と着せ替え8通りで4方向の歩行・着席を描き、�
             const offset = direction === 1 ? 1 : -1
             const shin = (344 * width + width / 2 + offset * 80) * 4 + 3
             if (!data[shin]) errors.push(`${label}: no bent knee`)
+            const toe = direction === 1 ? 255 : width - 1 - 255
+            if (data[(370 * width + toe) * 4 + 3] < 128)
+              errors.push(`${label}, frame ${frame}: missing profile boot`)
+          } else {
+            // At native resolution both toes reach these rows in every outfit.
+            // The foreshortened front view ends higher than the back view.
+            const toeRow = direction === 0 ? 354 : 370
+            for (const x of [width / 2 - 32, width / 2 + 32]) {
+              if (data[(toeRow * width + x) * 4 + 3] < 128)
+                errors.push(`${label}, frame ${frame}: missing boot at ${x},${toeRow}`)
+            }
           }
           poses.add(new Uint8Array(await crypto.subtle.digest('SHA-256', data)).join('-'))
         }

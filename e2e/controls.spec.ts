@@ -139,13 +139,49 @@ test('Q / E と横スワイプは1回90度ずつ回転し、斜めの旧設定�
   await expect.poll(heading).toBe(-quarter)
   await swipe(82)
   await expect.poll(heading).toBe(Math.PI)
+  // A real turn after each ignored gesture forces a separate profile save.
   await swipe(22)
-  await swipe(-45, 175)
   await page.keyboard.press('q')
   await expect.poll(heading).toBe(quarter)
+  await swipe(-45, 175)
+  await page.keyboard.press('e')
+  await expect.poll(heading).toBe(Math.PI)
   await page.reload()
   await expect(page.locator('.link-state.live')).toBeVisible()
   await page.keyboard.press('q')
-  await expect.poll(heading).toBe(0)
+  await expect.poll(heading).toBe(quarter)
   expect(await profile()).toMatchObject({ x: original.x, z: original.z })
+})
+
+test.describe('タッチでのカメラ操作', () => {
+  test.use({ hasTouch: true, viewport: { width: 430, height: 750 } })
+  test('左右のスワイプは1回90度で止まり、縦スワイプは回転しない', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.locator('.link-state.live')).toBeAttached()
+    const profile = async () => (await (await page.request.get('/api/session')).json()).user
+    const original = await profile()
+    const heading = async () => (await profile()).settings.yaw
+    // Playwright's touchscreen helper only taps. Send a native Chromium
+    // touch sequence so pointer capture and touch-action are exercised.
+    const input = await page.context().newCDPSession(page)
+    const swipe = async (dx: number, dy: number) => {
+      const point = (t: number) => ({ x: 215 + dx * t, y: 345 + dy * t })
+      await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0)] })
+      for (const t of [0.5, 1])
+        await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(t)] })
+      await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    await swipe(-165, 0)
+    await expect.poll(heading).toBe(Math.PI / 2)
+    await swipe(166, 0)
+    await expect.poll(heading).toBe(0)
+    await swipe(-45, 170)
+    await page.keyboard.press('e')
+    await expect.poll(heading).toBe(Math.PI / 2)
+    await swipe(0, -165)
+    await page.keyboard.press('q')
+    await expect.poll(heading).toBe(0)
+    expect(await profile()).toMatchObject({ x: original.x, z: original.z })
+    await input.detach()
+  })
 })

@@ -258,7 +258,12 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
           vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
           vec2 local = vec2(dot(delta,across),dot(delta,cross(across,axis)));
           float radius = length(local / vec2(.66,.96));
-          if (seatHeight > 0.) {
+          if (seatHeight > .75) {
+            // On a bench or sofa the legs are visible all the way to the
+            // boots. Cut through tall foreground furniture down to that level.
+            local.y -= seatHeight - .5;
+            radius = length(local / vec2(.58,.83));
+          } else if (seatHeight > 0.) {
             local.y -= seatHeight - .32;
             radius = length(local / vec2(.52,.59));
           }

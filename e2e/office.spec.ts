@@ -139,7 +139,10 @@ for (const [label, goal] of [
 }
 
 async function project(page: Page, me: Profile, goal: Vector3) {
-  const bounds = (await page.getByLabel('オフィスのフロア').boundingBox())!
+  // The seat acknowledgement can arrive before the camera finishes following the player.
+  const floor = page.getByLabel('オフィスのフロア')
+  await expect(floor).toHaveAttribute('data-camera-settled', '')
+  const bounds = (await floor.boundingBox())!
   const { distance, pitch, yaw } = me.settings
   const tilt = (pitch * Math.PI) / 180
   const camera = new PerspectiveCamera(22, bounds.width / bounds.height, 0.1, 110)
@@ -218,7 +221,12 @@ test.describe('タッチ操作', () => {
     const goal = await project(page, await profile(page), new Vector3(0, 0, 0))
     await page.touchscreen.tap(goal.x, goal.y)
     await expect.poll(async () => (await profile(page)).seat).toBeNull()
-    await expect.poll(async () => (await profile(page)).x).toBeLessThan(0.6)
+    await expect
+      .poll(async () => {
+        const { x, z } = await profile(page)
+        return Math.hypot(x, z)
+      })
+      .toBeLessThan(0.12)
   })
 })
 
@@ -265,4 +273,16 @@ test('初期俯角で全45席を4方向のいずれかから選択でき、座�
     return checkSeatSurfaces()
   }, '/e2e/seat-scene.ts')
   expect(result).toEqual({ misaligned: [], obscured: [] })
+})
+
+test('4方向でカメラを60度まで上げても腰は座面に残り、靴は座面の前に出る', async ({ page }) => {
+  await page.goto('/?ready')
+  const result = await page.evaluate(async (url) => {
+    const { measureSeatAnchor }: typeof import('./seat-scene') = await import(url)
+    return measureSeatAnchor()
+  }, '/e2e/seat-scene.ts')
+  expect(result.maxHeightError).toBeLessThan(0.01)
+  expect(result.minClearance).toBeGreaterThanOrEqual(0)
+  expect(result.maxDepthError).toBeLessThan(0.001)
+  expect(result.minBootReach).toBeGreaterThan(0.4)
 })

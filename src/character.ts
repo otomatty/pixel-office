@@ -141,8 +141,8 @@ export class Character {
     }, 2700)
   }
 
-  // Bend only the lap, leaving the hands and shoulders at their native
-  // proportions. The side drawing already includes the horizontal thigh.
+  // Only the lower legs extend past the cushion. Keep the hips anchored
+  // even when the boots are lifted for a steep camera pitch.
   private drape(direction: Direction, pitch: number, relative?: number) {
     if (relative === this.bend && (relative === undefined || this.tilt === pitch)) return
     this.bend = relative
@@ -158,12 +158,16 @@ export class Character {
     const rise =
       Math.max(0, reach * Math.sin(pitch) - 0.103) / (Math.cos(pitch) * this.sprite.scale.y)
     for (let i = 0; i < position.count; i++) {
-      const row = (1 - uv.getY(i)) * height
-      const fold = THREE.MathUtils.smoothstep(row, 270, 310)
+      const row = Math.round((1 - uv.getY(i)) * height)
+      const fold = THREE.MathUtils.smoothstep(row, seatLine, seatLine + 40)
+      // Front-facing shins must clear the cushion before descending.
+      // At 30 pixels below the hip the fold reaches 38 cm, beyond even
+      // the sofa edge. Return to the original boot height over the next 30.
+      const clearance = !side && reach > 0 ? Math.max(0, 30 - Math.abs(row - seatLine - 30)) : 0
       position.setXYZ(
         i,
         (uv.getX(i) - 0.5) * 1.36 + fold * shift,
-        (height / 2 - row) * unit + fold * rise,
+        (height / 2 - row + clearance) * unit + fold * rise,
         fold * reach,
       )
     }
@@ -196,7 +200,7 @@ export class Character {
     // Keep the sprite upright in world space. Compensate foreshortening
     // around the point of support, so the hips stay on the seat even at 60°.
     const scale = seat ? seatedScale : 1
-    const anchor = seat ? seat.height - 0.021 + 0.1 * this.landing ** 2 : 0
+    const anchor = seat ? seat.height + 0.004 + 0.1 * this.landing ** 2 : 0
     const offset = seat ? (seatLine - height / 2) * unit : 0.84
     this.sprite.rotation.y = yaw
     this.sprite.scale.set(scale, scale * Math.min(1.55, 1 / Math.cos(pitch)), 1)

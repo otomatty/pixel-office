@@ -646,6 +646,7 @@ export class OfficeView {
     this.walk(dt)
     this.seatPrompt()
     let moving = this.positionCamera(dt)
+    this.renderer.domElement.toggleAttribute('data-camera-settled', !moving)
     for (const c of this.characters.values()) {
       if (c.draw(this.orbit.yaw, degToRad(this.pitch), dt)) moving = true
     }
