@@ -6,11 +6,14 @@
     "dev": "CLOUDFLARE_CF_FETCH_ENABLED=false vp dev",
     "build": "vp build",
     "deploy": "cf deploy",
-    "check": "tsc -p tsconfig.json && tsc -p server/tsconfig.json && tsc -p scripts/tsconfig.json",
+    "check": "tsc -p tsconfig.json && tsc -p server/tsconfig.json && tsc -p scripts/tsconfig.json && tsc -p tests/tsconfig.json && tsc -p e2e/tsconfig.json",
     "preflight": "bun scripts/preflight.ts",
     "test:production": "bun run build && node tests/production.mjs",
     "test": "bun test tests",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "lint": "vp lint --deny-warnings src server scripts tests e2e *.ts",
+    "format:check": "vp fmt --check src server scripts tests e2e *.ts tsconfig.json package.json .github",
+    "test:coverage": "bun test tests --coverage --coverage-reporter=text --coverage-reporter=lcov --reporter=junit --reporter-outfile=coverage/junit.xml && bun scripts/coverage.ts"
   },
   "dependencies": {
     "@fontsource-variable/noto-sans-jp": "^5.2.0",

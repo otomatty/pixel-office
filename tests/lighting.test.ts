@@ -100,3 +100,38 @@ test('カメラの回転では影を描き直さず、歩行・段差・退出�
   expect(actors.children).toHaveLength(0)
   light.dispose()
 })
+
+test('Three.js の標準シェーダーに家具の透過と床の影を組み込み、人物と日照を共有する', () => {
+  const scene = new THREE.Scene()
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
+  scene.add(wall, floor, desk)
+  const light = createLighting(scene, floor, desk)
+  const sprite = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial())
+  const actor = light.attachActor(sprite)
+  function compile(material: THREE.Material) {
+    const shader = { ...THREE.ShaderLib.basic, uniforms: {} } as Parameters<
+      typeof material.onBeforeCompile
+    >[0]
+    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer)
+    return shader
+  }
+  const materials = [desk, floor, wall, sprite].map((mesh) => mesh.material)
+  expect(new Set(materials.map((m) => m.customProgramCacheKey())).size).toBe(4)
+  const [furniture, ground, architecture, character] = materials.map(compile)
+  expect(furniture.fragmentShader).toContain('cameraPosition-hero')
+  expect(furniture.uniforms.seatHeight).toBe(light.seatHeight)
+  expect(ground.fragmentShader).not.toContain('cameraPosition-hero')
+  expect(ground.fragmentShader).toContain('texture2D(actorShadow')
+  expect(architecture.fragmentShader).not.toContain('texture2D(actorShadow')
+  expect(character.vertexShader).toContain('rimOffset =')
+  expect(character.fragmentShader).toContain('texture2D(map,vMapUv + rimOffset)')
+  light.setLight(lightAt(720))
+  for (const shader of [furniture, ground, architecture, character]) {
+    expect(shader.uniforms.daylight.value).toBe(light.daylight)
+    expect(shader.uniforms.slope.value).toBe(light.slope)
+  }
+  actor.dispose()
+  light.dispose()
+})
