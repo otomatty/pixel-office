@@ -72,9 +72,13 @@ test('設定保存中に開いたチャットとズーム、取得できない�
   const request = page.waitForRequest('**/api/profile')
   await button('保存').click()
   await request
-  await button('チャット').click()
-  await button('拡大').click()
-  release()
+  try {
+    await button('閉じる').click()
+    await button('拡大').click()
+    await button('チャット').click()
+  } finally {
+    release()
+  }
   await expect
     .poll(async () => (await (await page.request.get('/api/session')).json()).user.settings)
     .toMatchObject({
