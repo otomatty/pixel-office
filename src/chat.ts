@@ -88,7 +88,11 @@ export class OfficeChat {
   receive(message: Chat) {
     if (message.from === this.self) this.remove(message.id)
     if (!this.messages.some((m) => m.id === message.id)) {
-      this.messages.push(message)
+      // A retry can acknowledge a post older than the restored history.
+      // Keep arrival order for posts with the same server timestamp.
+      let index = this.messages.length
+      while (index > 0 && this.messages[index - 1].time > message.time) index--
+      this.messages.splice(index, 0, message)
       if (this.messages.length > 100) this.messages.shift()
       if (message.from !== this.self && !$('#messages')) this.unread++
     }
