@@ -355,3 +355,21 @@ test('期限切れの受信者は休止から復帰した直後も配信対象�
   ])
   expect(room.nextExpiry(now + day)).toBe(now + 20000)
 })
+
+test('チャットの再送時は元の発言だけを確認し、別の投稿者や本文への差し替えを拒否する', () => {
+  const store = database()
+  const alice = store.demo('')!
+  const bob = store.demo('')!
+  const message = {
+    id: crypto.randomUUID(),
+    body: '会議を始めます',
+    from: alice.id,
+    name: alice.name,
+    time: Date.now(),
+  }
+  expect(store.chat(message)).toEqual({ message, created: true })
+  expect(store.chat({ ...message, time: message.time + 1000 })).toEqual({ message, created: false })
+  expect(store.chat({ ...message, from: bob.id })).toBeUndefined()
+  expect(store.chat({ ...message, body: '異なる本文' })).toBeUndefined()
+  expect(store.history()).toEqual([message])
+})

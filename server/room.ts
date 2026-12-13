@@ -205,23 +205,34 @@ export class Room {
         return send(socket, { type: 'sit', request: event.request, accepted: true })
       }
       case 'chat': {
+        // Older clients send no ID. New ones keep the same random UUID across retries.
+        const id = event.id === undefined ? crypto.randomUUID() : event.id
+        if (
+          typeof id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+        )
+          return
+        const reject = () =>
+          send(socket, { type: 'error', chatId: id, message: 'メッセージを送信できませんでした。' })
         if (
           typeof event.body !== 'string' ||
           !event.body.trim() ||
           event.body.length > 500 ||
           ++peer.posts > 5
         ) {
-          return send(socket, { type: 'error', message: 'メッセージを送信できませんでした。' })
+          return reject()
         }
-        const message = {
-          id: crypto.randomUUID(),
+        const result = this.store.chat({
+          id,
           from,
           name: player.name,
           body: event.body.trim(),
           time: now,
-        }
-        this.store.chat(message)
-        return this.broadcast({ type: 'chat', message })
+        })
+        if (!result) return reject()
+        const eventToSend = { type: 'chat', message: result.message } as const
+        if (result.created) return this.broadcast(eventToSend)
+        return send(socket, eventToSend)
       }
       case 'reaction':
         if (reactions.includes(event.emoji) && ++peer.posts <= 5) {

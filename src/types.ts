@@ -50,7 +50,7 @@ export type ClientEvent =
   | { type: 'reaction'; emoji: string }
   | { type: 'update'; patch: Changes }
   | { type: 'signal'; to: string; data: unknown }
-  | { type: 'chat'; body: string }
+  | { type: 'chat'; id?: string; body: string }
   | { type: 'knock'; to: string }
   | { type: 'ping' }
 export type ServerEvent =
@@ -64,7 +64,7 @@ export type ServerEvent =
   | { type: 'signal'; from: string; data: unknown }
   | { type: 'chat'; message: Chat }
   | { type: 'knock'; from: string }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; chatId?: string }
   | { type: 'pong' }
 export const defaultAvatar: Avatar = { base: 0, body: 0, hair: 0, face: 0, top: 0, bottom: 0 }
 export const defaultSettings: Settings = {

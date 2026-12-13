@@ -954,3 +954,16 @@ article.mine div {
 #all-members .bare {
   flex-shrink: 0;
 }
+article.pending {
+  color: #71541a;
+}
+article.pending div {
+  background: #fff1ce;
+}
+article.pending p {
+  margin-bottom: 6px;
+  color: inherit;
+}
+article.pending button + button {
+  margin-left: 8px;
+}

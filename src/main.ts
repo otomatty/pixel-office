@@ -14,7 +14,6 @@ import {
   Minus,
   MonitorUp,
   Plus,
-  Send,
   Settings as Cog,
   Smile,
   Users,
@@ -22,6 +21,7 @@ import {
   VideoOff,
 } from 'lucide'
 import type { OfficeView } from './view'
+import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
 import { canWalk } from './layout'
@@ -49,7 +49,6 @@ import {
   video,
 } from './ui'
 import type {
-  Chat,
   ClientEvent,
   Player,
   Presence,
@@ -68,11 +67,10 @@ let iceInvalid = false
 let iceServers: RTCIceServer[] | undefined
 let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: OfficeMedia
 let others = new Map<string, Player>()
-let messages: Chat[] = []
+let chat: OfficeChat | undefined
 let team: Player[] = []
 let settingsTimer = 0
 let meterTimer = 0
-let unread = 0
 let remoteFrame = 0
 let firstJoin = true
 let entering = false
@@ -261,6 +259,7 @@ async function enter(save = false) {
     clearInterval(meterTimer)
     hud()
     mediaChanged()
+    chat = new OfficeChat(me.id, transmit)
     socket = new OfficeSocket(me.id, receive, lost)
   } finally {
     entering = false
@@ -281,8 +280,8 @@ function stop() {
   world.replaceChildren()
   $('#knocks').replaceChildren()
   others.clear()
-  messages = []
-  unread = 0
+  chat?.dispose()
+  chat = undefined
   closePanel()
 }
 function lost(code: number) {
@@ -300,6 +299,7 @@ function lost(code: number) {
     )
     return
   }
+  chat?.disconnected()
   view?.releaseSeat()
   media.leave()
   others.clear()
@@ -335,7 +335,7 @@ function receive(event: ServerEvent) {
       if (firstJoin) Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir, seat: null })
       firstJoin = false
       others = new Map(event.players.filter((p) => p.id !== me.id).map((p) => [p.id, p]))
-      messages = event.messages
+      chat?.restore(event.messages)
       $('#network').hidden = true
       $('.link-state').classList.add('live')
       $('.link-state').title = '接続済み'
@@ -344,7 +344,6 @@ function receive(event: ServerEvent) {
         patch: { x: me.x, z: me.z, dir: me.dir, presence: me.presence, ...flags() },
       })
       roster()
-      renderChat()
       break
     }
     case 'join':
@@ -390,15 +389,10 @@ function receive(event: ServerEvent) {
       view?.react(event.from, event.emoji)
       break
     case 'chat':
-      messages.push(event.message)
-      if (messages.length > 100) messages.shift()
-      if (panel.dataset.page === 'chat') renderChat()
-      else if (event.message.from !== me.id) {
-        $('#unread').hidden = false
-        $('#unread').textContent = String(++unread)
-      }
+      chat?.receive(event.message)
       break
     case 'error':
+      if (event.chatId) chat?.failed(event.chatId)
       tip(event.message)
       break
   }
@@ -653,43 +647,6 @@ function incomingKnock(id: string) {
     }
   }
 }
-function chat() {
-  openPanel(
-    'chat',
-    'チャット',
-    '<div class="chat-note">フロア全員・30日間保存</div><div id="messages" role="log"></div><form id="compose"><input required maxlength="500" placeholder="メッセージを入力" aria-label="メッセージを入力"><button class="btn primary" aria-label="送信">' +
-      icon(Send, 19) +
-      '</button></form>',
-  )
-  unread = 0
-  $('#unread').hidden = true
-  renderChat()
-  const input = $<HTMLInputElement>('#compose input')
-  input.focus()
-  $('#compose').onsubmit = (e) => {
-    e.preventDefault()
-    if (input.value.trim() && transmit({ type: 'chat', body: input.value.trim() })) input.value = ''
-    input.focus()
-  }
-}
-function renderChat() {
-  const log = $('#messages')
-  if (!log) return
-  log.innerHTML = messages.length
-    ? messages
-        .map((m) => {
-          const time = new Date(m.time).toLocaleString('ja-JP', {
-            month: 'numeric',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-          return `<article class="${m.from === me.id ? 'mine' : ''}"><b>${escape(m.name)}</b><time>${time}</time><div>${escape(m.body)}</div></article>`
-        })
-        .join('')
-    : '<p class="empty">まだメッセージはありません</p>'
-  log.scrollTop = log.scrollHeight
-}
 async function dispatch(id: string) {
   if (panel.dataset.page === id && ['chat', 'settings', 'members', 'help'].includes(id))
     return closePanel()
@@ -707,7 +664,7 @@ async function dispatch(id: string) {
       presencePopup()
       break
     case 'chat':
-      chat()
+      chat?.open()
       break
     case 'settings':
       showSettings(me, saveSettings, demo)
