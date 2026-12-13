@@ -13,17 +13,11 @@ async function loadImage(url: string) {
 // first frame, so the office can stop drawing immediately when idle.
 const [atlas, city] = await Promise.all([loadImage(materialsUrl), loadImage(cityUrl)])
 
-function swatch(column: number, row: number, size: number) {
-  const half = atlas.naturalWidth / 2
-  const ctx = paint(size, size)
-  // Inset each quadrant to avoid colour bleed at the atlas borders.
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(atlas, column * half + 3, row * half + 3, half - 6, half - 6, 0, 0, size, size)
-  return ctx.canvas
-}
-
-export const boards = swatch(0, 0, 384)
-export const wall = swatch(1, 0, 256)
-export const rugs = { teal: swatch(0, 1, 256), rust: swatch(1, 1, 256) }
-
+// Only the upper-right brick swatch is needed. Timber and textiles use
+// their own pixel grids, independent of the resolution of this image.
+const half = atlas.naturalWidth / 2
+const masonry = paint(256, 256)
+masonry.imageSmoothingQuality = 'high'
+masonry.drawImage(atlas, half + 3, 3, half - 6, half - 6, 0, 0, 256, 256)
+export const wall = masonry.canvas
 export { city }

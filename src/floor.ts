@@ -1,6 +1,7 @@
 import * as THREE from 'three'
+import type { Finish } from './furniture'
 import { paint } from './canvas'
-import { boards, rugs } from './surfaces'
+import { density, parquet, rug } from './pixels'
 import { entrance, halfDepth, halfWidth, islands, plants, steps, stepRise } from './layout'
 
 const W = 2 * halfWidth,
@@ -15,68 +16,34 @@ function texture(ctx: CanvasRenderingContext2D) {
 }
 
 export function floorPlan() {
-  const px = 64
+  const px = density
   const ctx = paint(W * px, D * px)
-  // Stagger the board seams between rows of tiles.
-  ctx.fillStyle = '#ffdaac'
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
-  ctx.globalAlpha = 0.63
-  for (let y = 0; y < ctx.canvas.height; y += boards.height) {
-    const start = (y / boards.height) % 2 ? -boards.width / 2 : 0
-    for (let x = start; x < ctx.canvas.width; x += boards.width) ctx.drawImage(boards, x, y)
-  }
-  ctx.globalAlpha = 1
-  ctx.setTransform(px, 0, 0, px, halfWidth * px, halfDepth * px)
-  // Brass plugs mark four-metre grid intersections in the boards.
+  parquet(ctx)
+  ctx.translate(halfWidth * px, halfDepth * px)
+  // Small brass inlays sit flush with the boards where the aisles meet.
   for (let x = -halfWidth + 4; x < halfWidth; x += 4)
     for (let z = -halfDepth + 4; z < halfDepth; z += 4) {
-      ctx.fillStyle = '#a96335'
-      ctx.fillRect(x - 0.064, z - 0.064, 0.128, 0.128)
-      ctx.fillStyle = '#ffe49a'
-      ctx.fillRect(x - 0.046, z - 0.046, 0.092, 0.092)
-    }
-  function mat(
-    x: number,
-    z: number,
-    w: number,
-    d: number,
-    c: string,
-    edge: string,
-    pattern?: keyof typeof rugs,
-  ) {
-    ctx.fillStyle = '#88432750'
-    ctx.fillRect(x - w / 2 + 0.05, z - d / 2 + 0.04, w, d)
-    ctx.fillStyle = c
-    ctx.fillRect(x - w / 2, z - d / 2, w, d)
-    if (pattern) {
-      ctx.globalAlpha = 0.8
-      ctx.drawImage(rugs[pattern], x - w / 2 + 0.11, z - d / 2 + 0.11, w - 0.22, d - 0.22)
-      ctx.globalAlpha = 1
-    }
-    ctx.strokeStyle = edge
-    ctx.lineWidth = 0.04
-    ctx.strokeRect(x - w / 2 + 0.1, z - d / 2 + 0.1, w - 0.2, d - 0.2)
-    for (let k = 0; k < w - 0.2; k += 0.12) {
-      for (const side of [-1, 1]) {
-        ctx.fillStyle = edge
-        ctx.fillRect(x - w / 2 + k + 0.06, z + (side * d) / 2, 0.065, side * 0.08)
+      for (let i = -2; i <= 2; i++) {
+        const r = 2 - Math.abs(i)
+        ctx.fillStyle = '#914931'
+        ctx.fillRect(x * px - r, z * px + i, 2 * r + 1, 1)
+        if (r > 0) {
+          ctx.fillStyle = i <= 0 ? '#ffe3a1' : '#dfa04b'
+          ctx.fillRect(x * px - r + 1, z * px + i, 2 * r - 1, 1)
+        }
       }
     }
-  }
-  mat(-9.66, 0.34, 4.06, 4.34, '#3e9195', '#d0efc3', 'teal')
-  mat(-13.52, -7.36, 3.4, 2.6, '#d07443', '#ffd49c', 'rust')
-  mat(12.2, 5.6, 5.28, 4.5, '#356873', '#fcefc2', 'teal')
-  mat(9.46, 1.5, 3.98, 4.04, '#e37550', '#ffe2a0', 'rust')
-  mat(0, entrance.z, 3.33, 1.52, '#326d71', '#b4f1d0')
-  ctx.font = 'bold .56px monospace'
-  ctx.textAlign = 'center'
-  ctx.fillStyle = white
-  ctx.fillText('WELCOME', 0, entrance.z + 0.21)
+  rug(ctx, -9.66, 0.34, 4.06, 4.34, 'teal')
+  rug(ctx, -13.52, -7.36, 3.4, 2.6, 'rust')
+  rug(ctx, 12.2, 5.6, 5.28, 4.5, 'teal')
+  rug(ctx, 9.46, 1.5, 3.98, 4.04, 'rust')
+  rug(ctx, 0, entrance.z, 3.33, 1.52, 'mat')
+  ctx.scale(px, px)
 
   function shadow(x: number, z: number, w: number, d: number) {
     ctx.save()
     ctx.shadowColor = '#733c2680'
-    ctx.shadowBlur = 16
+    ctx.shadowBlur = px / 4
     ctx.fillStyle = '#77362048'
     ctx.fillRect(x - w / 2 - 0.08, z - d / 2 + 0.08, w + 0.05, d + 0.06)
     ctx.restore()
@@ -128,6 +95,7 @@ export type Box = (
   height: number,
   depth: number,
   color: string,
+  finish?: Finish,
 ) => void
 
 // The floor UVs stay in world space
@@ -152,8 +120,8 @@ export function buildFloor(material: THREE.Material, box: Box) {
     }
     indices.push(i, i + 2, i + 1, i + 1, i + 2, i + 3)
   }
-  box(0, -0.24, 0, W + 0.3, 0.43, D + 0.25, '#784432')
-  box(0, -0.085, 0, W + 0.38, 0.14, D + 0.34, '#efb877')
+  box(0, -0.24, 0, W + 0.3, 0.43, D + 0.25, '#784432', 'wood')
+  box(0, -0.085, 0, W + 0.38, 0.14, D + 0.34, '#efb877', 'wood')
   box(0, 0.021, halfDepth, 3.39, 0.042, 0.34, white)
   deck(-steps[0].halfSpan, steps[0].halfSpan, steps[0].rear, halfDepth, 0)
 
@@ -175,7 +143,7 @@ export function buildFloor(material: THREE.Material, box: Box) {
     const depth = halfDepth - rear
     const width = halfWidth - halfSpan
     const walnut = i % 2 ? '#995336' : '#ae613b'
-    box(0, middle - 0.012, (rear - halfDepth) / 2, W, stepRise, halfDepth + rear, walnut)
+    box(0, middle - 0.012, (rear - halfDepth) / 2, W, stepRise, halfDepth + rear, walnut, 'wood')
     box(0, top - 0.057, rear, W, 0.07, 0.066, '#6f3926')
     box(0, top - 0.018, rear + 0.014, W, 0.048, 0.095, '#ffd694')
     for (const s of [-1, 1]) {
@@ -187,6 +155,7 @@ export function buildFloor(material: THREE.Material, box: Box) {
         stepRise,
         depth,
         walnut,
+        'wood',
       )
       box(s * halfSpan, top - 0.057, rear + depth / 2, 0.066, 0.07, depth, '#6f3926')
       box(
