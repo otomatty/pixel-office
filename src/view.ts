@@ -74,6 +74,7 @@ export class OfficeView {
   private request = 0
   private lightTimer?: number
   private autoScale = initialScale(this.renderer)
+  private readonly software = this.autoScale === lowScale
   private sampleTime = 0
   private samples = 0
 
@@ -144,9 +145,18 @@ export class OfficeView {
     this.invalidate()
   }
 
+  // The DOM nameplates and reactions are independent of the WebGL scene.
+  // Speaking changes frequently and must not trigger a new floor render.
+  updateStatus(player: Player) {
+    this.characters.get(player.id)?.updateStatus(player)
+  }
+
   react(id: string, emoji: string) {
     this.characters.get(id)?.react(emoji)
-    this.invalidate()
+  }
+
+  private get softwareAuto() {
+    return this.software && this.settings.quality === 'auto'
   }
 
   refresh() {
@@ -160,7 +170,8 @@ export class OfficeView {
       auto: this.autoScale,
     }
     // Bound the full-resolution color and depth textures on large displays.
-    const maxScale = Math.sqrt((3840 * 2160) / (w * h))
+    const pixelBudget = this.softwareAuto ? 960 * 540 : 3840 * 2160
+    const maxScale = Math.sqrt(pixelBudget / (w * h))
     this.renderer.setDrawingBufferSize(w, h, Math.min(scale[this.settings.quality], maxScale))
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
@@ -652,7 +663,7 @@ export class OfficeView {
     }
     this.labels()
     this.office.update(this.renderer, this.camera, this.self, this.distance)
-    this.lens.render(this.renderer, this.scene, this.camera)
+    this.lens.render(this.renderer, this.scene, this.camera, this.softwareAuto)
     // Stop completely when idle. Only count consecutive moving frames when
     // adapting resolution, never user think time or a background tab.
     if (moving || this.keys.size || this.waypoints.length || this.pending) {

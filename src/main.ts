@@ -399,7 +399,9 @@ function receive(event: ServerEvent) {
         event.patch.presence || ['seat', 'audio', 'video', 'share'].some((k) => k in event.patch)
       const nowNearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
       if (urgent || nearby !== nowNearby) mix()
-      if (!remoteFrame)
+      if ('speaking' in event.patch || event.patch.presence) view?.updateStatus(player)
+      const geometry = ['x', 'z', 'dir', 'seat', 'avatar'].some((key) => key in event.patch)
+      if (geometry && !remoteFrame)
         remoteFrame = window.setTimeout(() => {
           remoteFrame = 0
           view?.sync(team)
@@ -495,7 +497,7 @@ function mediaChanged() {
   Object.assign(me, flags(), { share: media.sharing })
   if (view && changed) {
     socket?.send({ type: 'update', patch: flags() })
-    view.sync(team.length ? team : [me])
+    view.updateStatus(me)
   }
   const controls = [
     ['mic', media.mic, media.mic ? 'マイクをオフ' : 'マイクをオン', media.mic ? Mic : MicOff],
@@ -628,7 +630,9 @@ function setPresence(presence: Presence) {
   socket?.send({ type: 'update', patch: { presence } })
   if (view) {
     profile()
-    roster()
+    view.updateStatus(me)
+    updateMembers()
+    mix()
   }
   closePopup()
 }
