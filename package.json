@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",
-    "@cloudflare/workers-types": "5.20261208.1",
+    "@cloudflare/workers-types": "5.20261209.1",
     "@playwright/test": "^1.57.0",
     "@stryker-mutator/core": "10.1.1",
     "@types/bun": "^1.3.0",
