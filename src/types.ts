@@ -46,6 +46,7 @@ export type Member = {
 export type Chat = { id: string; from: string; name: string; body: string; time: number }
 export type Changes = Partial<Omit<Player, 'id' | 'name'>>
 export type ClientEvent =
+  | { type: 'share'; request: number; active: boolean }
   | { type: 'sit'; seat: string; request: number }
   | { type: 'reaction'; emoji: string }
   | { type: 'update'; patch: Changes }
@@ -54,6 +55,7 @@ export type ClientEvent =
   | { type: 'knock'; to: string }
   | { type: 'ping' }
 export type ServerEvent =
+  | { type: 'share'; request: number; accepted: boolean }
   | { type: 'sit'; request: number; accepted: boolean }
   | { type: 'disconnect'; code: number }
   | { type: 'reaction'; from: string; emoji: string }

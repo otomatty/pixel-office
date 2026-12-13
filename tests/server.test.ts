@@ -373,3 +373,37 @@ test('チャットの再送時は元の発言だけを確認し、別の投稿�
   expect(store.chat({ ...message, body: '異なる本文' })).toBeUndefined()
   expect(store.history()).toEqual([message])
 })
+
+test('同時に画面共有を要求したときは一人だけが許可され、停止後に交代できる', () => {
+  const sockets = ['a', 'b'].map((id) => ({
+    id,
+    readyState: WebSocket.OPEN,
+    events: [] as ServerEvent[],
+    send(value: string) {
+      this.events.push(JSON.parse(value))
+    },
+    serializeAttachment() {},
+    deserializeAttachment() {
+      return {
+        player: { id, presence: 'ok', share: false },
+        expires: Date.now() + 60000,
+        saved: Date.now(),
+      }
+    },
+  }))
+  const room = new Room({
+    storage: { sql: { exec() {} } },
+    getTags: (socket: { id: string }) => [socket.id],
+    getWebSockets: () => sockets,
+  } as unknown as DurableObjectState)
+  const send = (id: string, request: number, active: boolean) =>
+    room.receive(room.peers.get(id)!.socket, JSON.stringify({ type: 'share', request, active }))
+  send('a', 1, true)
+  send('b', 2, true)
+  expect(sockets[0].events.at(-1)).toEqual({ type: 'share', request: 1, accepted: true })
+  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 2, accepted: false })
+  expect(room.peers.get('b')!.player.share).toBe(false)
+  send('a', 3, false)
+  send('b', 4, true)
+  expect(sockets[1].events.at(-1)).toEqual({ type: 'share', request: 4, accepted: true })
+})

@@ -150,6 +150,7 @@ async function start() {
 function initMedia() {
   media = new OfficeMedia({
     send: (to, data) => socket?.send({ type: 'signal', to, data }),
+    requestShare: (request, active) => socket?.send({ type: 'share', request, active }) ?? false,
     change: mediaChanged,
     error: tip,
     iceServers,
@@ -301,6 +302,7 @@ function lost(code: number) {
   }
   chat?.disconnected()
   view?.releaseSeat()
+  if (media.share) tip('接続が切れたため画面共有を停止しました。')
   media.leave()
   others.clear()
   roster()
@@ -323,6 +325,9 @@ function transmit(event: ClientEvent) {
 }
 function receive(event: ServerEvent) {
   switch (event.type) {
+    case 'share':
+      media.shareResult(event.request, event.accepted)
+      break
     case 'sit':
       view?.seatResult(event.request, event.accepted)
       mix()
@@ -413,7 +418,6 @@ function flags() {
   return {
     audio: media.mic,
     video: media.camera,
-    share: media.share,
     speaking: media.speaking.has(me.id),
   }
 }
@@ -421,9 +425,9 @@ function mediaChanged() {
   const changed =
     me.audio !== media.mic ||
     me.video !== media.camera ||
-    me.share !== media.share ||
+    me.share !== media.sharing ||
     me.speaking !== media.speaking.has(me.id)
-  Object.assign(me, flags())
+  Object.assign(me, flags(), { share: media.sharing })
   if (view && changed) {
     socket?.send({ type: 'update', patch: flags() })
     view.sync(team.length ? team : [me])
@@ -463,14 +467,22 @@ function renderVideos() {
     const tile = current?.closest('button') ?? document.createElement('button')
     if (!current) {
       tile.className = screen ? 'tile screen' : 'tile'
-      tile.append(
-        video(stream, p === me ? 'local-video' : 'remote-video'),
-        document.createElement('span'),
-      )
+      const player = video(stream, p === me ? 'local-video' : 'remote-video')
+      // A negotiated WebRTC track can be live and unmuted before the first
+      // frame arrives. Don't present an empty or clickable tile in that state.
+      if (p !== me) {
+        tile.hidden = true
+        player.onloadeddata = () => {
+          tile.hidden = false
+        }
+      }
+      tile.append(player, document.createElement('span'))
       strip.append(tile)
+      if (tile.hidden) void player.play().catch(() => {})
     }
     const title = p.name + (screen ? ' の画面' : '')
-    tile.lastChild!.textContent = p.name + (screen ? '・画面共有' : '')
+    tile.lastChild!.textContent =
+      p.name + (screen ? (p === me && !media.sharing ? '・確認中' : '・画面共有') : '')
     if (panel.dataset.page === 'video' && panel.querySelector('video')?.srcObject === stream) {
       $('h2', panel).textContent = title
       panel.setAttribute('aria-label', title)
@@ -737,6 +749,8 @@ async function dispatch(id: string) {
     case 'camera':
     case 'share':
       if (me.presence !== 'ok') return tip('在席状況を「話しかけてOK」に変更してください')
+      if (id === 'share' && !media.share && !socket?.connected)
+        return tip('接続後に画面共有を開始してください。')
       if (id === 'share' && !media.share && team.some((p) => p !== me && p.share))
         return tip('すでに画面共有中のメンバーがいます')
       await media.toggle(id, id === 'share' ? undefined : me.settings[id])

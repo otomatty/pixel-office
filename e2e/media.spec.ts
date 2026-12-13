@@ -34,6 +34,15 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
   const viewer = await browser.newPage({ baseURL })
   try {
     await Promise.all([setup(page), setup(viewer)])
+    let grant: (() => void) | undefined
+    await page.routeWebSocket('**/api/ws*', (socket) => {
+      const server = socket.connectToServer()
+      server.onMessage((data) => {
+        const event = JSON.parse(String(data))
+        if (event.type === 'share' && event.accepted) grant = () => socket.send(data)
+        else socket.send(data)
+      })
+    })
     await Promise.all([page.goto('/'), viewer.goto('/')])
     await expect(viewer.getByRole('button', { name: 'マイクをオン', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'カメラをオン', exact: true }).click()
@@ -83,7 +92,17 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
     await expect(viewer.getByRole('dialog', { name: 'A & B' })).toBeVisible()
     await viewer.keyboard.press('Escape')
     await page.getByRole('button', { name: '画面共有を開始', exact: true }).click()
+    await expect.poll(() => !!grant).toBe(true)
     const shared = viewer.locator('.tile.screen video.remote-video')
+    await expect(page.locator('.tile.screen span')).toContainText('確認中')
+    expect(
+      await page.evaluate(
+        () => (window as unknown as TestWindow).peers.at(-1)!.getTransceivers()[2].sender.track,
+      ),
+    ).toBeNull()
+    await expect(shared).toBeHidden()
+    grant!()
+    await expect(page.locator('.tile.screen span')).toContainText('画面共有')
     await expect(shared).toBeVisible()
     await shared.click()
     const enlarged = viewer.locator('#panel video')
@@ -120,4 +139,39 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
   } finally {
     await viewer.close()
   }
+})
+
+test('切断で画面共有を停止し、取り消した共有の許可は次の共有に使わない', async ({ page }) => {
+  await page.goto('/?ready')
+  await expect(page.locator('#preview')).toBeAttached()
+  const result = await page.evaluate(async (url) => {
+    const { OfficeMedia } = await import(url)
+    const requests: number[] = []
+    navigator.mediaDevices.getDisplayMedia = async () =>
+      document.createElement('canvas').captureStream()
+    const media = new OfficeMedia({
+      send() {},
+      error() {},
+      change() {},
+      requestShare(request: number, active: boolean) {
+        if (active) requests.push(request)
+        return true
+      },
+    })
+    try {
+      await media.toggle('share')
+      await media.toggle('share')
+      await media.toggle('share')
+      media.shareResult(requests[0], true)
+      const stale = media.sharing
+      media.shareResult(requests[1], true)
+      const granted = media.sharing
+      const track = media.screen.getTracks()[0]
+      media.leave()
+      return { stale, granted, active: media.share, track: track.readyState }
+    } finally {
+      media.dispose()
+    }
+  }, '/src/media.ts')
+  expect(result).toEqual({ stale: false, granted: true, active: false, track: 'ended' })
 })

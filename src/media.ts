@@ -5,6 +5,7 @@ type Device = 'mic' | 'camera' | 'share'
 type Videos = { camera?: MediaStream; share?: MediaStream }
 type Options = {
   send: (to: string, data: unknown) => void
+  requestShare: (request: number, active: boolean) => boolean
   change: () => void
   error: (text: string) => void
   iceServers?: RTCIceServer[]
@@ -194,6 +195,9 @@ export class OfficeMedia {
   private lastVoice = 0
   private ticker: number
   private stopped = false
+  private shareRequest = 0
+  private shareTimer = 0
+  private granted = false
   private reportedAt = 0
   private retryAfter = 0
 
@@ -220,6 +224,9 @@ export class OfficeMedia {
   }
   get share() {
     return !!this.live.share
+  }
+  get sharing() {
+    return this.share && this.granted
   }
   get preview() {
     return this.live.camera
@@ -308,10 +315,39 @@ export class OfficeMedia {
     }
   }
 
+  shareResult(request: number, accepted: boolean) {
+    if (request !== this.shareRequest || !this.share || this.granted) return
+    clearTimeout(this.shareTimer)
+    if (!accepted) {
+      this.set('share')
+      this.options.error('別のメンバーが画面を共有しています。')
+      return
+    }
+    this.granted = true
+    this.options.change()
+    this.refresh()
+  }
+
   private set(kind: Device, stream?: MediaStream) {
     delete this.pending[kind]
     this.live[kind]?.getTracks().forEach((track) => track.stop())
     this.live[kind] = stream
+    if (kind === 'share') {
+      clearTimeout(this.shareTimer)
+      this.granted = false
+      const request = ++this.shareRequest
+      if (!this.options.requestShare(request, !!stream) && stream) {
+        this.set('share')
+        this.options.error('接続後にもう一度画面共有を開始してください。')
+        return
+      }
+      if (stream)
+        this.shareTimer = window.setTimeout(() => {
+          if (request !== this.shareRequest || this.granted) return
+          this.set('share')
+          this.options.error('共有の開始を確認できなかったため、画面共有を停止しました。')
+        }, 10000)
+    }
     if (stream)
       stream.getTracks()[0].onended = () => {
         if (this.live[kind] === stream) this.set(kind)
@@ -352,7 +388,7 @@ export class OfficeMedia {
 
   private refresh = () => {
     if (!this.self || this.stopped) return
-    const self = { ...this.self, audio: this.mic, video: this.camera, share: this.share }
+    const self = { ...this.self, audio: this.mic, video: this.camera, share: this.sharing }
     const people = [self, ...this.others]
     let changed = false
     const stale = new Set(this.peers.keys())
@@ -441,12 +477,18 @@ export class OfficeMedia {
     this.peers.clear()
     this.streams.clear()
     this.speaking.clear()
+    // A reconnect may place us near different people. Never resume screen
+    // capture or honor a stale picker result after losing the office.
+    if (this.share) this.set('share')
     this.pending = {}
   }
 
   dispose() {
     if (this.stopped) return
     this.stopped = true
+    clearTimeout(this.shareTimer)
+    this.live.share?.getTracks().forEach((track) => track.stop())
+    delete this.live.share
     this.leave()
     clearInterval(this.ticker)
     for (const stream of Object.values(this.live))

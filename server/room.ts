@@ -141,14 +141,15 @@ export class Room {
     this.broadcast({ type: 'join', player: peer.player })
   }
 
+  private shareAvailable(peer: Peer) {
+    return ![...this.peers.values()].some((other) => peer !== other && other.player.share)
+  }
+
   private update(peer: Peer, input: Changes) {
     const { player, socket } = peer
     const patch = sanitizePatch(player, input)
     if (!patch || Object.keys(patch).length === 0) return
-    if (
-      patch.share &&
-      [...this.peers.values()].some((other) => peer !== other && other.player.share)
-    ) {
+    if (patch.share && !this.shareAvailable(peer)) {
       patch.share = false
       send(socket, { type: 'update', id: player.id, patch: { share: false } })
       send(socket, { type: 'error', message: '別のメンバーが画面を共有しています。' })
@@ -185,6 +186,18 @@ export class Room {
       case 'update':
         if (event.patch) this.update(peer, event.patch)
         return
+      case 'share': {
+        if (!Number.isSafeInteger(event.request) || typeof event.active !== 'boolean') return
+        // Commit the exclusive slot before acknowledging. The sender will not
+        // attach screen tracks to any peer until it receives this response.
+        if (!event.active) {
+          if (player.share) this.update(peer, { share: false })
+          return
+        }
+        const accepted = player.presence === 'ok' && this.shareAvailable(peer)
+        if (accepted) this.update(peer, { share: true })
+        return send(socket, { type: 'share', request: event.request, accepted })
+      }
       case 'sit': {
         if (!Number.isSafeInteger(event.request)) return
         const seat = seatById(event.seat)
