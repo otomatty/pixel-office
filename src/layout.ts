@@ -75,16 +75,27 @@ const furniture: Footprint[] = [
   [-10.2, 7.9, 3.6, 0.75],
 ]
 
-export function canWalk(x: number, z: number) {
-  const radius = 0.29
+export const playerRadius = 0.29
+export const obstacles = furniture.map(([x, z, width, depth]) => ({
+  x,
+  z,
+  halfX: width / 2 + playerRadius,
+  halfZ: depth / 2 + playerRadius,
+}))
+
+export function insideOffice(x: number, z: number) {
   return (
     Number.isFinite(x) &&
     Number.isFinite(z) &&
-    Math.abs(x) < halfWidth - radius &&
-    Math.abs(z) < halfDepth - radius &&
-    !furniture.some(
-      ([mx, mz, w, d]) => Math.abs(x - mx) < w / 2 + radius && Math.abs(z - mz) < d / 2 + radius,
-    )
+    Math.abs(x) < halfWidth - playerRadius &&
+    Math.abs(z) < halfDepth - playerRadius
+  )
+}
+
+export function canWalk(x: number, z: number) {
+  return (
+    insideOffice(x, z) &&
+    !obstacles.some((box) => Math.abs(x - box.x) < box.halfX && Math.abs(z - box.z) < box.halfZ)
   )
 }
 
