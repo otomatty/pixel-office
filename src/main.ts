@@ -27,6 +27,7 @@ import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
 import { canWalk } from './layout'
 import { demoTeam } from './demo'
+import { loadAvatars } from './avatar'
 import { admin, deviceFields, editAvatar, help, loadDevices, showSettings } from './forms'
 import {
   $,
@@ -92,6 +93,7 @@ async function start() {
   demo = session.demo
   iceServers = session.iceServers
   if (query.has('denied') || invite || !session.user) return login(query.has('denied'))
+  await loadAvatars()
   me = session.user
   if (me.first) editAvatar(me, prepare)
   else if (demo && !query.has('ready')) await enter()

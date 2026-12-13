@@ -287,7 +287,7 @@ button svg {
   flex: none;
 }
 .portrait img {
-  height: 69px;
+  height: 84px;
   image-rendering: pixelated;
   margin-top: 1px;
 }
@@ -783,7 +783,7 @@ article.mine div {
     width: 40px;
   }
   .portrait img {
-    height: 60px;
+    height: 71px;
   }
   #profile {
     padding: 7px 9px 10px;
