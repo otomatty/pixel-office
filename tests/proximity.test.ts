@@ -36,7 +36,10 @@ test('近いカメラ4台と共有1本だけを対象にし、集中・離席・
   expect(wantsVideo(self, group, group[0], 'share')).toBe(false)
   expect(wantsVideo({ ...self, presence: 'away' }, group, group[3], 'share')).toBe(false)
   expect(wantsVideo(self, group, { ...self, id: 'x', presence: 'focus' }, 'video')).toBe(false)
-  expect(wantsVideo(self, group, { ...self, id: 'x', z: 8 }, 'share')).toBe(false)
+  const source = { ...self, id: 'x', z: 8 }
+  expect(wantsVideo(self, [self, source], source, 'share')).toBe(false)
+  source.z = 7.99
+  expect(wantsVideo(self, [self, source], source, 'share')).toBe(true)
 })
 
 test('50人が同じ位置にいても名簿の順に左右されず4人に絞る', () => {

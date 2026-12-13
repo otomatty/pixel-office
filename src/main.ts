@@ -75,6 +75,8 @@ let unread = 0
 let remoteFrame = 0
 let firstJoin = true
 let entering = false
+let generation = 0
+let loggingOut = false
 
 function welcome(title: string, body: string) {
   ui.innerHTML = `<section class="welcome surface">${brand}<h1>${title}</h1>${body}</section>`
@@ -175,11 +177,15 @@ function profile() {
     '</span>' +
     icon(ChevronDown, 18)
 }
-async function enter() {
-  if (view || entering) return
+async function enter(save = false) {
+  if (view || entering || loggingOut) return
   entering = true
+  const session = generation
   try {
+    if (save) await saveSettings(me.settings)
+    if (session !== generation) return
     const { OfficeView } = await import('./view')
+    if (session !== generation) return
     firstJoin = true
     if (!media) initMedia()
     if (navigator.userActivation?.isActive) media.resume()
@@ -211,6 +217,7 @@ async function enter() {
   }
 }
 function stop() {
+  generation++
   clearInterval(meterTimer)
   clearTimeout(settingsTimer)
   clearTimeout(remoteFrame)
@@ -347,6 +354,7 @@ function roster() {
   view?.sync(team)
   updateMembers()
   mix()
+  if (view) renderVideos()
 }
 function mix() {
   if (socket?.connected) media.update(me, [...others.values()], me.settings.yaw)
@@ -401,19 +409,26 @@ function renderVideos() {
   function attach(stream: MediaStream | undefined, p: Player, screen: boolean) {
     if (!stream) return
     visible.add(stream)
-    if ([...strip.querySelectorAll('video')].some((el) => el.srcObject === stream)) return
-    const tile = document.createElement('button')
-    tile.className = screen ? 'tile screen' : 'tile'
-    tile.append(
-      video(stream, p === me ? 'local-video' : 'remote-video'),
-      document.createElement('span'),
-    )
+    const current = [...strip.querySelectorAll('video')].find((el) => el.srcObject === stream)
+    const tile = current?.closest('button') ?? document.createElement('button')
+    if (!current) {
+      tile.className = screen ? 'tile screen' : 'tile'
+      tile.append(
+        video(stream, p === me ? 'local-video' : 'remote-video'),
+        document.createElement('span'),
+      )
+      strip.append(tile)
+    }
+    const title = p.name + (screen ? ' の画面' : '')
     tile.lastChild!.textContent = p.name + (screen ? '・画面共有' : '')
+    if (panel.dataset.page === 'video' && panel.querySelector('video')?.srcObject === stream) {
+      $('h2', panel).textContent = title
+      panel.setAttribute('aria-label', title)
+    }
     tile.onclick = () => {
-      openPanel('video', escape(p.name) + (screen ? ' の画面' : ''), '', true)
+      openPanel('video', title, '', true)
       $('section', panel).append(video(stream))
     }
-    strip.append(tile)
   }
   attach(media.screen, me, true)
   attach(media.preview, me, false)
@@ -432,23 +447,39 @@ function renderVideos() {
   )
     closePanel()
 }
-async function saveSettings(draft: Settings) {
+// Serialize writes so a debounced camera save includes the last confirmed form edits.
+let settingsQueue = Promise.resolve()
+function saveSettings(draft: Settings) {
   clearTimeout(settingsTimer)
-  const previous = { ...me.settings }
-  const settings = { ...draft }
-  await api('profile', 'PATCH', { settings })
-  if (draft !== me.settings) {
-    Object.assign(me.settings, settings)
-    view?.refresh()
-    for (const kind of ['mic', 'camera'] as const) {
-      if (previous[kind] !== settings[kind]) await media.switchDevice(kind, settings[kind])
+  const session = generation
+  const current = me.settings
+  const before = { ...current }
+  const changes = (Object.keys(before) as (keyof Settings)[]).filter(
+    (key) => draft[key] !== before[key],
+  )
+  const write = settingsQueue.then(async () => {
+    const settings = { ...current }
+    for (const key of changes) {
+      if (current[key] === before[key]) Object.assign(settings, { [key]: draft[key] })
     }
-  }
+    await api('profile', 'PATCH', { settings })
+    if (session !== generation) return
+    for (const key of changes) {
+      if (current[key] === before[key]) Object.assign(current, { [key]: settings[key] })
+    }
+    if (changes.length) view?.refresh()
+    for (const kind of ['mic', 'camera'] as const) {
+      if (changes.includes(kind) && current[kind] !== before[kind])
+        void media.switchDevice(kind, current[kind])
+    }
+  })
+  settingsQueue = write.catch(() => {})
+  return write
 }
 function setPresence(presence: Presence) {
   me.presence = presence
   if (presence !== 'ok') {
-    for (const kind of ['mic', 'camera', 'share'] as const) if (media[kind]) void media.toggle(kind)
+    media.stopDevices()
     $('#knocks').replaceChildren()
   }
   socket?.send({ type: 'update', patch: { presence } })
@@ -500,7 +531,7 @@ function updateMembers() {
         action('knock', 'ノック', icon(BellRing, 16) + ' ノック', 'btn small'),
       )
       const knock = $<HTMLButtonElement>('button', row)
-      knock.disabled = p.presence !== 'ok'
+      knock.disabled = me.presence !== 'ok' || p.presence !== 'ok'
       knock.onclick = () => {
         if (p.id.startsWith('demo-')) {
           view?.react(p.id, '👋')
@@ -519,7 +550,7 @@ function updateMembers() {
 }
 function incomingKnock(id: string) {
   const p = others.get(id)
-  if (!p || me.presence !== 'ok') return
+  if (!p || p.presence !== 'ok' || me.presence !== 'ok') return
   const text = p.name + ' さんが呼んでいます'
   if (document.hidden && window.Notification?.permission === 'granted') {
     try {
@@ -539,10 +570,12 @@ function incomingKnock(id: string) {
   $('[data-action=later]').onclick = () => knock.remove()
   $('[data-action=go]').onclick = () => {
     knock.remove()
-    if (!others.has(id)) return tip('相手は退出しました')
+    const target = others.get(id)
+    if (!target) return tip('相手は退出しました')
+    if (target.presence !== 'ok') return tip('相手は応答できません')
     for (let i = 0; i < 12; i++) {
-      const x = p.x + 1.25 * Math.cos((i * Math.PI) / 6),
-        z = p.z + 1.25 * Math.sin((i * Math.PI) / 6)
+      const x = target.x + 1.25 * Math.cos((i * Math.PI) / 6),
+        z = target.z + 1.25 * Math.sin((i * Math.PI) / 6)
       if (!canWalk(x, z)) continue
       view?.relocate(x, z)
       transmit({ type: 'update', patch: { x, z } })
@@ -621,8 +654,7 @@ async function dispatch(id: string) {
       break
     case 'enter':
       media.resume()
-      await saveSettings(me.settings)
-      await enter()
+      await enter(true)
       break
     case 'exit':
       openPanel(
@@ -642,9 +674,16 @@ async function dispatch(id: string) {
       prepare()
       break
     case 'logout':
-      await api('logout', 'POST')
-      stop()
-      login()
+      if (loggingOut) return
+      loggingOut = true
+      generation++
+      try {
+        await api('logout', 'POST')
+        stop()
+        login()
+      } finally {
+        loggingOut = false
+      }
       break
     case 'notifications':
       if (!window.Notification) return tip('このブラウザでは通知が使えません')
@@ -673,7 +712,6 @@ async function dispatch(id: string) {
       if (id === 'share' && !media.share && team.some((p) => p !== me && p.share))
         return tip('すでに画面共有中のメンバーがいます')
       await media.toggle(id, id === 'share' ? undefined : me.settings[id])
-      if (me.presence !== 'ok' && media[id]) await media.toggle(id)
       break
     case 'reactions':
       if (popup.className === 'surface reactions') return closePopup()

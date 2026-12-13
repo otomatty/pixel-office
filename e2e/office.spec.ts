@@ -55,6 +55,9 @@ test('別のブラウザに移動・ノック・在席状況・チャットが�
     await page.getByText('集中中', { exact: true }).click()
     await expect(colleague(peer).locator('.status')).toHaveClass(/focus/)
 
+    await button(page, 'メンバー').click()
+    await expect(button(page, 'ノック')).toBeDisabled()
+    await button(page, '閉じる').click()
     const body = 'お疲れさまです！ ' + Date.now()
     await button(page, 'チャット').click()
     await page.getByPlaceholder('メッセージを入力').fill(body)

@@ -3,7 +3,7 @@ import type { Profile, Session } from '../src/types'
 import { cookie, googleIdentity, redirect, startGoogle, type Credentials } from './google'
 import { Room } from './room'
 import { day, sessionLifetime } from './store'
-import { validAvatar, validSettings } from './validation'
+import { readProfileBody, validAvatar, validSettings } from './validation'
 
 type Env = Credentials & { LOCAL_DEMO?: string; ADMIN_EMAIL: string; ICE_SERVERS?: string }
 const noStore = { 'Cache-Control': 'no-store' }
@@ -106,10 +106,10 @@ export class Office extends DurableObject<Env> {
     // updates run together, so a concurrent removal cannot race the write.
     let input: Partial<Profile> = {}
     if (method === 'PATCH' || (method === 'POST' && path === '/api/members')) {
-      if (Number(req.headers.get('Content-Length')) > 8192)
-        return error(413, 'データが大きすぎます。')
       try {
-        input = await req.json()
+        const body = await readProfileBody(req)
+        if (body === null) return error(413, 'データが大きすぎます。')
+        input = JSON.parse(body)
         if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error()
       } catch {
         return error(400, '送信内容を確認してください。')

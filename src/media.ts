@@ -11,6 +11,11 @@ type Options = {
 }
 
 const slots: Device[] = ['mic', 'camera', 'share']
+function liveVideo(stream?: MediaStream) {
+  const track = stream?.getVideoTracks()[0]
+  return track?.readyState === 'live' && !track.muted ? stream : undefined
+}
+
 const rates = [32000, 160000, 1200000]
 
 /**
@@ -63,6 +68,14 @@ class Link {
       this.options.send(this.id, { session: this.session, ...payload })
   }
 
+  private async addCandidate(candidate: RTCIceCandidateInit) {
+    try {
+      await this.pc.addIceCandidate(candidate)
+    } catch {
+      // Other candidates can still connect. Let connection state decide retries.
+    }
+  }
+
   private async describe() {
     await this.pc.setLocalDescription()
     this.send({ description: this.pc.localDescription?.toJSON() })
@@ -80,7 +93,7 @@ class Link {
         if (message.session !== this.session) return
         if (message.candidate) {
           const candidate = message.candidate as RTCIceCandidateInit
-          if (pc.remoteDescription) await pc.addIceCandidate(candidate)
+          if (pc.remoteDescription) await this.addCandidate(candidate)
           else if (this.candidates.length < 64) this.candidates.push(candidate)
           return
         }
@@ -98,12 +111,12 @@ class Link {
           for (const channel of channels) channel.direction = 'sendrecv'
           await this.describe()
         }
-        for (const candidate of this.candidates) await pc.addIceCandidate(candidate)
+        for (const candidate of this.candidates) await this.addCandidate(candidate)
         this.candidates.length = 0
         channels.forEach(({ sender, receiver }, i) => {
           const { track } = receiver
           this.received[slots[i]] = new MediaStream([track])
-          track.onunmute = track.onmute = this.refresh
+          track.onended = track.onunmute = track.onmute = this.refresh
           const params = sender.getParameters()
           if (params.encodings?.length) {
             params.encodings[0].maxBitrate = rates[i]
@@ -235,8 +248,12 @@ export class OfficeMedia {
     else await this.open(kind, deviceId)
   }
 
+  stopDevices() {
+    for (const kind of slots) if (this.live[kind] || this.pending[kind]) this.set(kind)
+  }
+
   async switchDevice(kind: 'mic' | 'camera', deviceId: string) {
-    if (this.live[kind]) await this.open(kind, deviceId)
+    if (this.live[kind] || this.pending[kind]) await this.open(kind, deviceId)
   }
 
   private async open(kind: Device, deviceId?: string) {
@@ -400,8 +417,8 @@ export class OfficeMedia {
           (sendCamera && this.live.camera?.getVideoTracks()[0]) || null,
           (sendScreen && this.live.share?.getVideoTracks()[0]) || null,
         ])
-        const camera = receiveCamera ? peer.received.camera : undefined
-        const share = receiveScreen ? peer.received.share : undefined
+        const camera = receiveCamera ? liveVideo(peer.received.camera) : undefined
+        const share = receiveScreen ? liveVideo(peer.received.share) : undefined
         const previous = this.streams.get(id)
         if (camera !== previous?.camera || share !== previous?.share) {
           if (camera || share) this.streams.set(id, { camera, share })

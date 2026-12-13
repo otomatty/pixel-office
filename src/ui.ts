@@ -58,6 +58,7 @@ export function closePopup() {
   popup.innerHTML = ''
   popup.className = ''
 }
+let returnFocus: HTMLElement | undefined
 export function closePanel() {
   panel.hidden = true
   panel.replaceChildren()
@@ -66,6 +67,9 @@ export function closePanel() {
   document.body.classList.remove('has-panel')
   $('#app').inert = false
   closePopup()
+  const target = returnFocus
+  returnFocus = undefined
+  if (target?.isConnected) target.focus({ preventScroll: true })
 }
 export function openPanel(
   page: string,
@@ -74,17 +78,25 @@ export function openPanel(
   modal = false,
   required = false,
 ) {
+  const trigger = document.activeElement
   closePanel()
+  if (modal && trigger instanceof HTMLElement && trigger.isConnected) returnFocus = trigger
   panel.hidden = false
   panel.dataset.page = page
   panel.className = 'surface ' + (modal ? 'modal' : 'drawer')
   panel.setAttribute('role', 'dialog')
   panel.setAttribute('aria-label', title)
   panel.setAttribute('aria-modal', String(modal))
-  panel.innerHTML = `<header><h2>${title}</h2>${required ? '' : action('close', '閉じる', icon(X), 'bare')}</header><section>${body}</section>`
+  panel.innerHTML = `<header><h2></h2>${required ? '' : action('close', '閉じる', icon(X), 'bare')}</header><section>${body}</section>`
+  $('h2', panel).textContent = title
   if (modal) {
     document.body.classList.add('has-panel')
     $('#app').inert = true
+    const first =
+      panel.querySelector<HTMLElement>(
+        'section [data-action="close"], section input, section button',
+      ) ?? panel.querySelector<HTMLElement>('button')
+    first?.focus({ preventScroll: true })
   }
 }
 export async function api<T>(url: string, method = 'GET', data?: unknown): Promise<T> {
@@ -93,10 +105,11 @@ export async function api<T>(url: string, method = 'GET', data?: unknown): Promi
     headers: { 'Content-Type': 'application/json' },
     body: data ? JSON.stringify(data) : undefined,
   })
-  const result = response.status === 204 ? null : await response.json()
-  if (!response.ok)
+  if (!response.ok) {
+    const result = await response.json().catch(() => null)
     throw new Error(result?.error || '処理できませんでした。もう一度お試しください。')
-  return result
+  }
+  return response.status === 204 ? (null as T) : response.json()
 }
 export function video(stream: MediaStream, cls = '') {
   const el = document.createElement('video')

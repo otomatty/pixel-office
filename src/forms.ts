@@ -87,14 +87,15 @@ export function editAvatar(user: Profile, done: () => void) {
     draw()
   }
   draw()
-  $('form', panel).onsubmit = async (e) => {
+  const form = $<HTMLFormElement>('form', panel)
+  form.onsubmit = async (e) => {
     e.preventDefault()
     const name = $<HTMLInputElement>('input[name=name]').value.trim()
     if (!name) return tip('表示名を入力してください')
     try {
       const updated = await api<Profile>('profile', 'PATCH', { avatar: draft, name })
       Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
-      closePanel()
+      if (panel.contains(form)) closePanel()
       done()
     } catch (err) {
       tip((err as Error).message)
@@ -119,7 +120,9 @@ export async function loadDevices(settings: Settings, root: HTMLElement) {
           new Option(d.label || (kind === 'mic' ? 'マイク ' : 'カメラ ') + (i + 1), d.deviceId),
         )
       })
-    if (value && Array.from(select.options).some((o) => o.value === value)) select.value = value
+    if (value && !Array.from(select.options).some((o) => o.value === value))
+      select.add(new Option('保存済みの機器（未検出）', value))
+    select.value = value
   }
 }
 export function showSettings(
@@ -161,12 +164,12 @@ export function showSettings(
       quality: quality.value as Settings['quality'],
       pitch: Number(values.get('pitch')),
       distance: Number(values.get('distance')),
-      mic: String(values.get('mic')),
-      camera: String(values.get('camera')),
+      mic: String(values.get('mic') ?? user.settings.mic),
+      camera: String(values.get('camera') ?? user.settings.camera),
     }
     try {
       await save(draft)
-      closePanel()
+      if (panel.contains(form)) closePanel()
       tip('設定を保存しました')
     } catch (err) {
       tip((err as Error).message)

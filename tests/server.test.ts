@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { placePlayer } from '../server/room'
+import { Room, placePlayer } from '../server/room'
 import { canWalk, spawn } from '../src/layout'
 import { defaultAvatar, defaultSettings } from '../src/types'
 import { day, publicPlayer, Store } from '../server/store'
-import { sanitizePatch, validAvatar, validSettings } from '../server/validation'
+import { readProfileBody, sanitizePatch, validAvatar, validSettings } from '../server/validation'
 import { googleIdentity, startGoogle } from '../server/google'
 
 // Exercise the actual SQLite queries using the synchronous subset of the Workers SQL API.
@@ -113,6 +114,10 @@ test('Google OAuth requires matching browser state and S256 PKCE', async () => {
   const oauth = response.headers.get('Set-Cookie')!
   expect(oauth).toContain('HttpOnly; Secure; SameSite=Lax')
   expect(oauth).toContain(params.get('state')!)
+  const verifier = oauth.split(';')[0].split('.')[1]
+  expect(params.get('code_challenge')).toBe(
+    createHash('sha256').update(verifier).digest('base64url'),
+  )
   const callback = new Request(origin + '/api/callback?state=invalid&code=example', {
     headers: { Cookie: oauth },
   })
@@ -179,4 +184,62 @@ test('Google OAuth exchanges a bound code and accepts only verified userinfo', a
   verified = true
   expect(await googleIdentity(callback('nonce'), credentials, fakeFetch)).toEqual(member)
   expect(calls).toHaveLength(4)
+})
+
+test('profile size limit counts streamed bytes and cancels oversized bodies', async () => {
+  const input = 'あ'.repeat(2730) + 'AB'
+  const bytes = new TextEncoder().encode(input)
+  for (const overflow of [false, true]) {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 1))
+        controller.enqueue(bytes.slice(1))
+        if (overflow) controller.enqueue(new Uint8Array(1))
+        else controller.close()
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const request = new Request('https://office.example.org/api/profile', { method: 'PATCH', body })
+    expect(await readProfileBody(request)).toBe(overflow ? null : input)
+    expect(cancelled).toBe(overflow)
+  }
+})
+
+test('knocks require both members to be available and rejected knocks consume no cooldown', () => {
+  const received: string[] = []
+  const sockets = ['sender', 'recipient'].map((id) => ({
+    id,
+    readyState: WebSocket.OPEN,
+    send(value: string) {
+      received.push(value)
+    },
+    serializeAttachment() {},
+    deserializeAttachment() {
+      return { player: { id, presence: 'ok' }, expires: Date.now() + 60000, knocked: 0 }
+    },
+  }))
+  const room = new Room({
+    storage: { sql: { exec() {} } },
+    getTags: (socket: { id: string }) => [socket.id],
+    getWebSockets: () => sockets,
+  } as unknown as DurableObjectState)
+  const sender = room.peers.get('sender')!
+  const recipient = room.peers.get('recipient')!
+  const knock = () =>
+    room.receive(sender.socket, JSON.stringify({ type: 'knock', to: 'recipient' }))
+  for (const member of [sender, recipient]) {
+    member.player.presence = 'focus'
+    knock()
+    member.player.presence = 'away'
+    knock()
+    member.player.presence = 'ok'
+  }
+  expect(received).toHaveLength(0)
+  knock()
+  expect(received.map((message) => JSON.parse(message))).toEqual([
+    { type: 'knock', from: 'sender' },
+  ])
 })

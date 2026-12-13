@@ -31,4 +31,4 @@
 
 ## 確認方法
 
-`bun test tests/proximity.test.ts` で減衰・定位・配信対象を確認できます。`bun run e2e e2e/media.spec.ts` は Chromium で別々のセッションを 2 つ立ち上げ、仮想機器の切替とシグナリングを確認します。ローカルの ICE 候補が取得できる場合は映像のデコードと音声パケット受信も確認します。直接接続できない環境では `MEDIA_TEST_ICE_SERVERS` にテスト専用 TURN の配列を設定して実行すると、この受信確認も必須になります。
+`bun test tests/proximity.test.ts` で減衰・定位・配信対象を確認できます。`bun run e2e e2e/media.spec.ts` は Chromium で別々のセッションを 2 つ立ち上げ、仮想機器の切替とシグナリングを確認します。カメラ・画面共有の映像のデコードと音声パケット受信を確認します。ICE 候補がなくテスト用 TURN も未設定の場合、テスト結果はスキップになります。直接接続できない環境では `MEDIA_TEST_ICE_SERVERS` にテスト専用 TURN の配列を設定してください。

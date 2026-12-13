@@ -53,3 +53,27 @@ export function sanitizePatch(player: Player, patch: Changes) {
     next.speaking = false
   return next
 }
+
+// Count bytes as they arrive, including requests without a declared length.
+export async function readProfileBody(req: Request): Promise<string | null> {
+  const limit = 8192
+  if (Number(req.headers.get('Content-Length')) > limit) return null
+  const reader = req.body?.getReader()
+  if (!reader) return ''
+  const bytes = new Uint8Array(limit)
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return new TextDecoder().decode(bytes.subarray(0, size))
+      if (size + value.byteLength > limit) {
+        void reader.cancel().catch(() => {})
+        return null
+      }
+      bytes.set(value, size)
+      size += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}

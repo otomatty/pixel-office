@@ -195,7 +195,7 @@ export class Room {
         const other = this.peers.get(event.to)
         if (!other || other === peer || other.player.presence !== 'ok') return
         if (event.type === 'knock') {
-          if (now - peer.knocked < 3000) return
+          if (player.presence !== 'ok' || now - peer.knocked < 3000) return
           peer.knocked = now
           persist(peer)
           return send(other.socket, { type: 'knock', from })
