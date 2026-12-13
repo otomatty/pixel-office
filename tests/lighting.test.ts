@@ -60,9 +60,9 @@ test('カメラの回転では影を描き直さず、歩行・段差・退出�
   const feet = new THREE.Vector3()
   const idle = new THREE.Texture()
   const step = new THREE.Texture()
-  const draw = (pose: THREE.Texture) => {
+  const draw = (pose: THREE.Texture, center?: number, scale?: number) => {
     rendered.length = 0
-    actor.update(feet, pose)
+    actor.update(feet, pose, center, scale)
     light.renderShadow(renderer, camera)
     return rendered.length
   }
@@ -84,6 +84,14 @@ test('カメラの回転では影を描き直さず、歩行・段差・退出�
   light.setLight(lightAt(17 * 60))
   expect(draw(step)).toBe(2)
   expect(caster.rotation.y).toBeGreaterThan(0)
+  const seated = new THREE.Texture()
+  expect(draw(seated, 1.05, 0.92)).toBe(1)
+  expect(caster.position.y).toBeCloseTo(1.59)
+  expect(caster.scale.y).toBe(0.92)
+  expect(caster.geometry).not.toBe(sprite.geometry)
+  expect(draw(seated, 1.05, 0.92)).toBe(0)
+  expect(draw(idle)).toBe(1)
+  expect(caster.scale.y).toBe(1)
   rendered.length = 0
   actor.dispose()
   light.renderShadow(renderer, camera)

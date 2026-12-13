@@ -174,7 +174,7 @@ test('原画8人の選択で各部位と4方向が同期し、表示名と選択
   await checkSelection(selected)
 })
 
-test('原画8人と着せ替え8通りで4方向の歩行アニメーションが欠けず、足元の高さが一定になる', async ({
+test('原画8人と着せ替え8通りで4方向の歩行・着席を描き、顔が変わらず手足が欠けない', async ({
   page,
 }) => {
   await page.goto('/?ready')
@@ -200,7 +200,7 @@ test('原画8人と着せ替え8通りで4方向の歩行アニメーション�
         const poses = new Set<string>()
         const label = `avatar ${i}, direction ${direction}`
         let stillHead: string | undefined
-        for (let frame = 0; frame < 4; frame++) {
+        for (const frame of [0, 1, 2, 3, 'sit', 'desk'] as const) {
           const canvas: HTMLCanvasElement = drawAvatar(avatar, direction, frame)
           const { width, height } = canvas
           const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
@@ -235,11 +235,17 @@ test('原画8人と着せ替え8通りで4方向の歩行アニメーション�
           const pixels = data.subarray(head * width * 4, (head + 120) * width * 4)
           const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels)).join('-')
           stillHead ??= hash
-          if (hash !== stillHead) errors.push(`${label}, frame ${frame}: face changed during walk`)
-          baselines.add(feet)
+          if (hash !== stillHead) errors.push(`${label}, frame ${frame}: face changed`)
+          if (typeof frame === 'number') baselines.add(feet)
+          else if (direction === 1 || direction === 3) {
+            // A seated profile must put the boot forward of the hip.
+            const offset = direction === 1 ? 1 : -1
+            const shin = (344 * width + width / 2 + offset * 80) * 4 + 3
+            if (!data[shin]) errors.push(`${label}: no bent knee`)
+          }
           poses.add(new Uint8Array(await crypto.subtle.digest('SHA-256', data)).join('-'))
         }
-        if (poses.size !== 4) errors.push(`${label}: repeated walk frame`)
+        if (poses.size !== 6) errors.push(`${label}: repeated pose`)
       }
     }
     return { errors, baselines: Array.from(baselines) }

@@ -35,8 +35,9 @@ export function sanitizePatch(player: Player, patch: Changes) {
     const { x = player.x, z = player.z } = patch
     if (!canWalk(x, z)) return
     Object.assign(next, { x, z })
+    if (player.seat) next.seat = null
   }
-  if (Number.isFinite(patch.dir)) next.dir = patch.dir
+  if (Number.isFinite(patch.dir) && (!player.seat || next.seat === null)) next.dir = patch.dir
   if (patch.presence && ['ok', 'focus', 'away'].includes(patch.presence))
     next.presence = patch.presence
   if (patch.avatar && validAvatar(patch.avatar)) next.avatar = patch.avatar

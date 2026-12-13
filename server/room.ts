@@ -1,3 +1,4 @@
+import { seatById, seatedPosition, standingPosition } from '../src/seats'
 import { canWalk, spawn } from '../src/layout'
 import type { Changes, ClientEvent, Player, Profile, ServerEvent } from '../src/types'
 import { Store, publicPlayer } from './store'
@@ -74,10 +75,16 @@ export class Room {
     } else {
       const player = publicPlayer(user)
       const position = placePlayer(
-        player,
+        standingPosition(player),
         [...this.peers.values()].map((p) => p.player),
       )
-      Object.assign(player, position, { audio: false, video: false, share: false, speaking: false })
+      Object.assign(player, position, {
+        seat: null,
+        audio: false,
+        video: false,
+        share: false,
+        speaking: false,
+      })
       const peer = {
         player,
         token,
@@ -166,6 +173,25 @@ export class Room {
       case 'update':
         if (event.patch) this.update(peer, event.patch)
         return
+      case 'sit': {
+        if (!Number.isSafeInteger(event.request)) return
+        const seat = seatById(event.seat)
+        // No await between checking and taking a seat. A competing request
+        // sees the new owner, including after Durable Object hibernation.
+        if (
+          !seat ||
+          player.seat ||
+          Math.hypot(player.x - seat.exit.x, player.z - seat.exit.z) > 0.15 ||
+          [...this.peers.values()].some((p) => p.player.seat === seat.id)
+        ) {
+          return send(socket, { type: 'sit', request: event.request, accepted: false })
+        }
+        const patch = seatedPosition(seat)
+        Object.assign(player, patch)
+        persist(peer)
+        this.broadcast({ type: 'update', id: from, patch }, socket)
+        return send(socket, { type: 'sit', request: event.request, accepted: true })
+      }
       case 'chat': {
         if (
           typeof event.body !== 'string' ||

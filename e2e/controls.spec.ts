@@ -108,3 +108,44 @@ test('窓ガラスは奥の壁にだけ4面あり、入口と左右の壁には�
   }, '/src/walls.ts')
   expect(counts).toEqual({ north: 4, south: 0, east: 0, west: 0 })
 })
+
+test('Q / E と横スワイプは1回90度ずつ回転し、斜めの旧設定も4方向に揃う', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 900, height: 560 })
+  await page.goto('/?ready')
+  const profile = async () => (await (await page.request.get('/api/session')).json()).user
+  const original = await profile()
+  const quarter = Math.PI / 2
+  const result = await page.request.patch('/api/profile', {
+    data: { settings: { ...original.settings, yaw: 1.09 } },
+    headers: { Origin: new URL(baseURL!).origin },
+  })
+  expect(result.ok()).toBeTruthy()
+  expect((await result.json()).settings.yaw).toBe(quarter)
+  await page.goto('/')
+  await expect(page.locator('.link-state.live')).toBeVisible()
+  const heading = async () => (await profile()).settings.yaw
+  await page.keyboard.press('e')
+  await expect.poll(heading).toBe(Math.PI)
+  const swipe = async (dx: number, dy = 0) => {
+    await page.mouse.move(500, 323)
+    await page.mouse.down()
+    await page.mouse.move(500 + dx, 323 + dy, { steps: 4 })
+    await page.mouse.up()
+  }
+  await swipe(-395)
+  await expect.poll(heading).toBe(-quarter)
+  await swipe(82)
+  await expect.poll(heading).toBe(Math.PI)
+  await swipe(22)
+  await swipe(-45, 175)
+  await page.keyboard.press('q')
+  await expect.poll(heading).toBe(quarter)
+  await page.reload()
+  await expect(page.locator('.link-state.live')).toBeVisible()
+  await page.keyboard.press('q')
+  await expect.poll(heading).toBe(0)
+  expect(await profile()).toMatchObject({ x: original.x, z: original.z })
+})

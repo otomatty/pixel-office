@@ -207,6 +207,7 @@ async function enter(save = false) {
         )
       },
       (id) => (id === me.id ? presencePopup() : members(id)),
+      (seat, request) => transmit({ type: 'sit', seat, request }),
     )
     clearInterval(meterTimer)
     hud()
@@ -250,6 +251,7 @@ function lost(code: number) {
     )
     return
   }
+  view?.releaseSeat()
   media.leave()
   others.clear()
   roster()
@@ -272,11 +274,16 @@ function transmit(event: ClientEvent) {
 }
 function receive(event: ServerEvent) {
   switch (event.type) {
+    case 'sit':
+      view?.seatResult(event.request, event.accepted)
+      mix()
+      break
     case 'init': {
       const initial = event.players.find((p) => p.id === me.id)
       // The server moves a newly arrived player out of occupied spaces.
       // On reconnection keep the latest local position, including offline movement.
-      if (firstJoin && initial) Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir })
+      if (firstJoin && initial)
+        Object.assign(me, { x: initial.x, z: initial.z, dir: initial.dir, seat: null })
       firstJoin = false
       others = new Map(event.players.filter((p) => p.id !== me.id).map((p) => [p.id, p]))
       messages = event.messages
@@ -311,7 +318,7 @@ function receive(event: ServerEvent) {
       // Merge concurrent position packets before updating 3D and audio. Media
       // switches and crossing the audible boundary still take effect immediately.
       const urgent =
-        event.patch.presence || ['audio', 'video', 'share'].some((k) => k in event.patch)
+        event.patch.presence || ['seat', 'audio', 'video', 'share'].some((k) => k in event.patch)
       const nowNearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
       if (urgent || nearby !== nowNearby) mix()
       if (!remoteFrame)

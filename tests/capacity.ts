@@ -1,5 +1,6 @@
 // Run with "bun tests/capacity.ts". Own the server so no persistent office gets test users.
 import assert from 'node:assert/strict'
+import { seats } from '../src/seats'
 import type { ClientEvent, ServerEvent, Session } from '../src/types'
 
 const host = '127.0.0.1:5186'
@@ -128,9 +129,42 @@ try {
       ),
     'chat to reach all 50 clients',
   )
+  // Send all requests before waiting for any responses. The room must
+  // choose a single owner even when all fifty browsers pick the same chair.
+  const claim = (index: number, seat: (typeof seats)[number], request: number) => {
+    clients[index].send({ type: 'update', patch: seat.exit })
+    clients[index].send({ type: 'sit', seat: seat.id, request })
+  }
+  const chosen = seats[0]
+  for (let i = 0; i < clients.length; i++) claim(i, chosen, 1)
+  await waitFor(
+    () => clients.every((c) => c.events.some((e) => e.type === 'sit' && e.request === 1)),
+    'all seat decisions',
+  )
+  const owners = clients.filter((c) => c.events.some((e) => e.type === 'sit' && e.accepted))
+  assert.equal(owners.length, 1)
+  const [owner] = owners
+  owner.send({ type: 'update', patch: chosen.exit })
+  await waitFor(
+    () =>
+      clients.every(
+        (c) =>
+          c === owner ||
+          c.events.some((e) => e.type === 'update' && e.id === owner.id && e.patch.seat === null),
+      ),
+    'seat release to reach the other 49 clients',
+  )
+  for (const [i, seat] of seats.entries()) claim(i, seat, 2)
+  await waitFor(
+    () =>
+      clients
+        .slice(0, seats.length)
+        .every((c) => c.events.some((e) => e.type === 'sit' && e.request === 2 && e.accepted)),
+    'all seats to be occupied',
+  )
   assert(clients.every((peer) => peer.socket.readyState === WebSocket.OPEN))
   console.log(
-    '50 connected, 51st rejected (4003), 3 × 49 position deliveries and 50 chat deliveries verified.',
+    '50 connected, 51st rejected (4003), 3 × 49 position deliveries, 50 chat deliveries, one winner for a contested seat and 45 seats filled.',
   )
 } finally {
   for (const socket of sockets) socket.close()

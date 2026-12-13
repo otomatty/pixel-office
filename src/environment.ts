@@ -1,6 +1,17 @@
 import { generator } from './canvas'
 import * as THREE from 'three'
-import { floorHeight, islands, plants, wallVisible } from './layout'
+import { coffeeTableX, floorHeight, plants, wallVisible } from './layout'
+import {
+  benches,
+  cafeChairs,
+  desks,
+  meeting,
+  meetingRows,
+  seatById,
+  sofas,
+  stools,
+  type Seat,
+} from './seats'
 import { buildFloor, floorPlan } from './floor'
 import { type Finish, furnitureAtlas, tintScale } from './furniture'
 import { buildWalls } from './walls'
@@ -44,6 +55,9 @@ export function buildOffice(scene: THREE.Scene) {
     return mesh
   }
 
+  // Keep the original bounds for pointer picking. Testing the boxes avoids
+  // raycasting tens of thousands of triangles on each mouse move.
+  const parts: { bounds: THREE.Box3; seat?: Seat }[] = []
   let placingFurniture = false
   function box(
     x: number,
@@ -55,7 +69,15 @@ export function buildOffice(scene: THREE.Scene) {
     c: string,
     finish?: Finish,
   ) {
-    if (placingFurniture) y += floorHeight(x, z)
+    if (placingFurniture) {
+      y += floorHeight(x, z)
+      parts.push({
+        bounds: new THREE.Box3(
+          new THREE.Vector3(x - w / 2, y - h / 2, z - d / 2),
+          new THREE.Vector3(x + w / 2, y + h / 2, z + d / 2),
+        ),
+      })
+    }
     const offset = p.length / 3
     color.set(c).multiplyScalar(tintScale)
     // BoxGeometry emits the two X, Y and Z faces in pairs.
@@ -154,7 +176,13 @@ export function buildOffice(scene: THREE.Scene) {
   pot(1, 0.94, -9.42, 0.53)
   for (const [x, z] of plants) pot(x, 0, z, 1 + rand() * 0.22, rand() > 0.5 ? white : '#e27b4f')
 
-  function chair(x: number, z: number, side: number, c: string) {
+  function mark(seat: Seat, first: number) {
+    for (let i = first; i < parts.length; i++) parts[i].seat = seat
+  }
+
+  function chair(seat: (typeof cafeChairs)[number]) {
+    const first = parts.length
+    const { x, z, side, color: c } = seat
     for (const offset of [-1, 1]) {
       box(x, 0.13, z + offset * 0.23, 0.56, 0.06, 0.09, ink)
       for (const k of [-1, 1]) box(x + k * 0.25, 0.066, z + offset * 0.23, 0.11, 0.11, 0.115, ink)
@@ -164,14 +192,15 @@ export function buildOffice(scene: THREE.Scene) {
     box(x, 0.51, z, 0.68, 0.16, 0.64, c, 'fabric')
     box(x, 0.44, z, 0.62, 0.08, 0.59, ink)
     box(x, 0.69, z + 0.35 * side, 0.28, 0.41, 0.12, ink, 'metal')
-    box(x, 0.92, z + 0.33 * side, 0.65, 0.56, 0.14, c, 'fabric')
-    box(x, 1.21, z + 0.33 * side, 0.54, 0.05, 0.14, c)
+    box(x, 0.813, z + 0.33 * side, 0.65, 0.373, 0.14, c, 'fabric')
+    box(x, 1.009, z + 0.33 * side, 0.54, 0.05, 0.14, c)
     for (let i = 0; i < 3; i++)
-      box(x, 0.895 + i * 0.065, z + 0.41 * side, 0.4, 0.022, 0.026, '#326196')
+      box(x, 0.791 + i * 0.062, z + 0.41 * side, 0.4, 0.022, 0.026, '#326196')
     for (const k of [-1, 1]) {
       box(x + k * 0.314, 0.63, z, 0.065, 0.34, 0.065, ink)
       box(x + k * 0.314, 0.8, z, 0.103, 0.067, 0.39, ink)
     }
+    mark(seat, first)
   }
 
   function monitor(x: number, z: number, side: number) {
@@ -203,24 +232,23 @@ export function buildOffice(scene: THREE.Scene) {
         box(x + 0.25, 1.47 - i * 0.09, z + 0.067 * side, 0.153, 0.052, 0.01, pick())
     }
     box(x, 1.39, z - 0.06 * side, 0.11, 0.103, 0.045, '#697c98')
-    box(x, 0.913, z + 0.373 * side, 0.61, 0.055, 0.205, '#8793ac', 'metal')
+    box(x, 0.913, z + 0.442 * side, 0.61, 0.055, 0.205, '#8793ac', 'metal')
     for (let row = -1; row <= 1; row++)
       for (let i = -4; i <= 4; i++)
-        box(x + i * 0.064, 0.951, z + 0.373 * side + row * 0.059, 0.053, 0.031, 0.049, silk)
-    box(x + 0.452 * side, 0.923, z + 0.39 * side, 0.117, 0.065, 0.16, silk)
+        box(x + i * 0.064, 0.951, z + 0.442 * side + row * 0.059, 0.053, 0.031, 0.049, silk)
+    box(x + 0.452 * side, 0.923, z + 0.44 * side, 0.117, 0.065, 0.16, silk)
   }
-  for (const { x, z, width, seatsPerSide: n } of islands) {
-    for (const side of [-1, 1]) {
+  for (const { x, z, width, seatsPerSide: n, rows } of desks) {
+    for (const { side, chairs } of rows) {
       const leg = x + side * (width / 2 - 0.14)
       box(leg, 0.43, z, 0.15, 0.82, 1.64, white, 'metal')
       box(leg, 0.04, z, 0.23, 0.08, 1.66, ink)
       box(x, 0.82, z + side * 0.47, width, 0.15, 0.93, '#f4c184', 'wood')
       box(x, 0.729, z + side * 0.43, width - 0.26, 0.1, 0.79, white, 'metal')
       box(x, 0.887, z + side * 0.92, width, 0.02, 0.031, '#ffe295')
-      for (let i = 0; i < n; i++) {
-        const u = x + (width / n) * (i + 0.5 - n / 2)
-        const c = i === 1 ? '#63b2cd' : '#508ac1'
-        chair(u, z + side * 1.27, side, c)
+      for (const [i, seat] of chairs.entries()) {
+        const u = seat.x
+        chair(seat)
         monitor(u, z + side * 0.288, side)
         if (rand() < 0.6) mug(u - 0.607 * side, 0.897, z + side * 0.65, pick())
         else {
@@ -241,7 +269,7 @@ export function buildOffice(scene: THREE.Scene) {
   }
 
   // Sofas, cushions and an open book on the coffee table.
-  function sofa(x: number, z: number, north: boolean, c: string, shade: string) {
+  for (const { x, z, north, color: c, shade, cushions } of sofas) {
     function part(
       a: number,
       b: number,
@@ -261,14 +289,17 @@ export function buildOffice(scene: THREE.Scene) {
     part(0, 0.72, 0.629, 3.28, 0.124, 0.075, wood, 'wood')
     for (let i = -6; i <= 6; i++) part(i * 0.244, 0.98, 0.633, 0.112, 0.613, 0.063, oak, 'wood')
     for (let i = -1; i <= 1; i++) {
+      const first = parts.length
       part(i, 0.61, -0.14, 0.983, 0.32, 1.09, c)
       part(i, 0.745, -0.14, 0.945, 0.119, 1.043, '#ffa675')
       part(i, 0.55, -0.692, 0.95, 0.037, 0.027, '#ffb287')
       part(i, 0.899, 0.46, 0.99, 0.92, 0.321, c)
       part(i, 1.38, 0.46, 0.955, 0.07, 0.28, '#ffb577')
       for (const k of [-1, 1]) part(i + 0.23 * k, 1.135, 0.297, 0.064, 0.066, 0.02, shade)
+      mark(cushions[i + 1], first)
     }
     for (const side of [-1, 1]) {
+      const first = parts.length
       part(1.62 * side, 0.69, 0, 0.28, 0.66, 1.35, c)
       part(1.62 * side, 1.025, 0, 0.247, 0.058, 1.302, '#ffb17c')
       part(1.12 * side, 1.037, 0.05, 0.54, 0.49, 0.36, side === 1 ? '#ffc855' : white)
@@ -283,25 +314,23 @@ export function buildOffice(scene: THREE.Scene) {
           0.05,
           side === 1 ? white : '#e88751',
         )
+      mark(cushions[side + 1], first)
     }
   }
-  sofa(-10.87, 0.2, false, '#f28958', '#d65b4e')
-  sofa(-9.7, 3.85, true, '#ff9660', '#ce6050')
   for (const i of [-1, 1])
     for (const j of [-1, 1])
-      box(-9 + i * 0.36, 0.29, 0.2 + j * 0.83, 0.083, 0.58, 0.089, walnut, 'wood')
-  box(-9, 0.566, 0.2, 1.05, 0.13, 2.12, oak, 'wood')
-  box(-9, 0.65, 0.41, 0.69, 0.05, 0.53, ink)
-  box(-9, 0.68, 0.41, 0.644, 0.031, 0.465, silk)
-  box(-9, 0.699, 0.41, 0.023, 0.015, 0.454, wood, 'wood')
+      box(coffeeTableX + i * 0.36, 0.29, 0.2 + j * 0.83, 0.083, 0.58, 0.089, walnut, 'wood')
+  box(coffeeTableX, 0.566, 0.2, 1.05, 0.13, 2.12, oak, 'wood')
+  box(coffeeTableX, 0.65, 0.41, 0.69, 0.05, 0.53, ink)
+  box(coffeeTableX, 0.68, 0.41, 0.644, 0.031, 0.465, silk)
+  box(coffeeTableX, 0.699, 0.41, 0.023, 0.015, 0.454, wood, 'wood')
   for (let i = -2; i <= 2; i++)
     for (const side of [-1, 1])
-      box(-9 + side * 0.165, 0.704, 0.41 + i * 0.074, 0.21, 0.016, 0.02, '#8a7c62')
-  mug(-8.9, 0.63, 0.978, mint)
-  pot(-9, 0.64, -0.395, 0.38)
+      box(coffeeTableX + side * 0.165, 0.704, 0.41 + i * 0.074, 0.21, 0.016, 0.02, '#8a7c62')
+  mug(coffeeTableX + 0.1, 0.63, 0.978, mint)
+  pot(coffeeTableX, 0.64, -0.395, 0.38)
 
   // Quiet reading nook and a low planted divider along the west aisle.
-  sofa(-9.7, -5.6, true, '#ef8b58', '#cf6152')
   box(-13.6, 0.34, 0.1, 0.85, 0.68, 6.5, walnut, 'wood')
   box(-13.6, 0.68, 0.1, 0.89, 0.09, 6.54, oak, 'wood')
   for (let i = -3; i <= 3; i++)
@@ -328,29 +357,31 @@ export function buildOffice(scene: THREE.Scene) {
   }
   pot(13.9, 1.12, 0.34, 0.65)
   mug(13.35, 1.11, -0.36, '#ffc948')
-  for (const z of [-1.35, 0.02]) {
-    box(12.72, 0.32, z, 0.45, 0.64, 0.45, walnut, 'wood')
-    box(12.72, 0.67, z, 0.68, 0.15, 0.68, '#ffb44e', 'fabric')
+  for (const seat of stools) {
+    const first = parts.length
+    const { x, z } = seat
+    box(x, 0.32, z, 0.45, 0.64, 0.45, walnut, 'wood')
+    box(x, 0.67, z, 0.68, 0.15, 0.68, '#ffb44e', 'fabric')
+    mark(seat, first)
   }
   box(9.45, 0.46, 1.5, 0.3, 0.86, 0.3, walnut, 'wood')
   box(9.45, 0.889, 1.5, 1.89, 0.13, 1.54, oak, 'wood')
-  for (const side of [-1, 1]) {
-    chair(9.45, 1.5 + side * 1.119, side, '#55b6a4')
+  for (const seat of cafeChairs) {
+    const { side } = seat
+    chair(seat)
     mug(9.08, 0.952, 1.5 + side * 0.438, pick())
   }
   pot(9.69, 0.954, 1.49, 0.414)
 
   // Meeting table. Opposite pairs have their own laptop, notes and cup.
-  const tableX = 12.2,
-    tableZ = 5.6
+  const { x: tableX, z: tableZ } = meeting
   box(tableX, 0.81, tableZ, 4, 0.14, 1.65, oak, 'wood')
   box(tableX, 0.71, tableZ, 3.86, 0.07, 1.48, walnut, 'wood')
-  for (const side of [-1, 1]) {
+  for (const { side, chairs } of meetingRows) {
     const leg = tableX + side * 1.65
     box(leg, 0.36, tableZ, 0.16, 0.72, 1.29, white, 'metal')
     box(leg, 0.045, tableZ, 0.24, 0.09, 1.38, ink)
-    for (let i = -1; i <= 1; i++)
-      chair(tableX + i * 1.29, tableZ + side * 1.16, side, i === 0 ? '#57c8b9' : '#339798')
+    for (const seat of chairs) chair(seat)
 
     const laptop = tableX - side * 1.29
     const hinge = tableZ + side * 0.22
@@ -380,18 +411,19 @@ export function buildOffice(scene: THREE.Scene) {
   pot(tableX, 0.88, tableZ, 0.33)
 
   // Two window seats with book cubbies, striped pillows and an end lamp.
-  for (const side of [-1, 1]) {
-    const x = side * 13.5
+  for (const { x, side, cushions } of benches) {
     const fabric = side < 0 ? '#4eb4a2' : '#659fd4'
     box(x, 0.25, -8.89, 3.5, 0.5, 1, wood, 'wood')
     box(x, 0.515, -8.85, 3.5, 0.09, 1.08, oak, 'wood')
     for (let i = -1; i <= 1; i++) {
-      const u = x + i * 0.97 - side * 0.23
+      const seat = cushions[i + 1]
+      const u = seat.x
       box(u, 0.264, -8.384, 0.88, 0.358, 0.018, walnut, 'wood')
       for (let j = 0; j < 5; j++) {
         const h = 0.235 + ((j + i + 1) % 3) * 0.04
         box(u - 0.327 + j * 0.157, 0.087 + h / 2, -8.357, 0.14, h, 0.048, pick())
       }
+      const first = parts.length
       box(u, 0.661, -8.84, 0.95, 0.202, 1.01, fabric, 'fabric')
       box(u, 0.696, -8.333, 0.89, 0.029, 0.016, '#b1ede2')
       box(u, 0.992, -9.236, 0.94, 0.49, 0.232, fabric, 'fabric')
@@ -400,6 +432,7 @@ export function buildOffice(scene: THREE.Scene) {
         for (const stripe of [-1, 0, 1])
           box(u, 1.02 + stripe * 0.128, -8.782, 0.49, 0.069, 0.023, i > 0 ? '#ff996b' : '#ffc14b')
       }
+      mark(seat, first)
     }
     const lamp = x + side * 1.49
     box(lamp, 0.596, -8.93, 0.31, 0.072, 0.31, walnut, 'wood')
@@ -430,6 +463,20 @@ export function buildOffice(scene: THREE.Scene) {
   return {
     floor,
     lighting,
+    pickSeat(ray: THREE.Ray) {
+      const point = new THREE.Vector3()
+      let nearest = Infinity
+      let seat: Seat | undefined
+      for (const part of parts) {
+        if (!ray.intersectBox(part.bounds, point)) continue
+        const d = point.distanceToSquared(ray.origin)
+        if (d < nearest) {
+          nearest = d
+          seat = part.seat
+        }
+      }
+      if (seat) return { seat, distance: Math.sqrt(nearest) }
+    },
     setTime(minutes: number) {
       const light = lightAt(minutes)
       setClock(minutes)
@@ -439,9 +486,10 @@ export function buildOffice(scene: THREE.Scene) {
     update(
       renderer: THREE.WebGLRenderer,
       camera: THREE.PerspectiveCamera,
-      player: { x: number; z: number },
+      player: { x: number; z: number; seat?: string | null },
       distance: number,
     ) {
+      lighting.seatHeight.value = seatById(player.seat)?.height ?? 0
       lighting.hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
       lighting.renderShadow(renderer, camera)
       for (const { group, wall, hasWindows } of facades) {

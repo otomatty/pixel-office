@@ -13,6 +13,7 @@ import {
 } from './sprite'
 import type { Avatar } from './types'
 import { walk } from './walk'
+import { sit } from './sit'
 export { originals, loadAvatars } from './sprite'
 
 export const choices: Record<keyof Avatar, string[]> = {
@@ -132,15 +133,19 @@ function shoulders(ctx: Context, shirt: number, view: View) {
 const profile = [159, 148, 141, 150, 152, 146, 146, 138]
 const nape = [156, 149, 137, 158, 150, 140, 142, 138]
 
+function buildWidth(avatar: Avatar, shirt: number) {
+  return (avatar.body % 2) * 0.12 + (originals[shirt].base - avatar.base) * 0.09
+}
+
 function assemble(avatar: Avatar, view: View, direction: 0 | 1 | 2 | 3) {
-  const { hair, body, base } = avatar
+  const { hair, body } = avatar
   const shirt = shirts[avatar.top],
     pair = pants[avatar.bottom]
   const tone = body >> 1
   const ctx = artwork(shirt, view, tone)
   if (shirt !== pair) dress(ctx, shirt, pair, view, tone)
 
-  const breadth = (body % 2) * 0.12 + (originals[shirt].base - base) * 0.09
+  const breadth = buildWidth(avatar, shirt)
   if (hair === shirt && !breadth) {
     if (direction !== 2 && avatar.face) applyExpression(ctx, avatar, direction)
     return ctx.canvas
@@ -167,18 +172,31 @@ function assemble(avatar: Avatar, view: View, direction: 0 | 1 | 2 | 3) {
   return result.canvas
 }
 
+export type AvatarPose = number | 'sit' | 'desk'
+
 export function drawAvatar(
   avatar: Avatar,
   direction: 0 | 1 | 2 | 3,
-  frame: number,
+  frame: AvatarPose,
 ): HTMLCanvasElement {
   const view = direction === 3 ? 1 : direction
   const pose = assemble(avatar, view, direction)
-  const phase = frame % 4
+  const shirt = shirts[avatar.top]
+  const pair = pants[avatar.bottom]
   const image =
-    phase === 0
-      ? pose
-      : walk(pose, patterns[shirts[avatar.top]], patterns[pants[avatar.bottom]], view, phase)
+    typeof frame !== 'number'
+      ? sit(
+          pose,
+          shirt,
+          pair,
+          view,
+          avatar.body >> 1,
+          1 + buildWidth(avatar, shirt),
+          frame === 'desk',
+        )
+      : frame % 4 === 0
+        ? pose
+        : walk(pose, patterns[shirt], patterns[pair], view, frame % 4)
   if (direction !== 3) return image
   const ctx = surface()
   ctx.translate(width, 0)

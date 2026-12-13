@@ -1,9 +1,13 @@
+import { Armchair, PersonStanding, X } from 'lucide'
+import { icon, tip } from './ui'
 import * as THREE from 'three'
-import { drawAvatar } from './avatar'
+import { CameraOrbit } from './camera'
+import { Character } from './character'
 import { createLens } from './lens'
 import { buildOffice } from './environment'
-import type { createLighting } from './lighting'
-import { canWalk, floorHeight, halfWidth, halfDepth } from './layout'
+import { floorHeight } from './layout'
+import { clear, route } from './navigation'
+import { seatById, seats, seatedPosition, standingPosition, type Seat, type Point } from './seats'
 import { defaultSettings, type Player, type Position, type Settings } from './types'
 
 const controls = new Set([
@@ -20,224 +24,7 @@ const controls = new Set([
   'KeyR',
   'KeyF',
 ])
-const presence = { ok: '話しかけて OK', focus: '集中中', away: '離席' }
-const step = Math.PI / 4
-const angle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 const { clamp, lerp, degToRad } = THREE.MathUtils
-type Point = { x: number; z: number }
-type Lighting = ReturnType<typeof createLighting>
-type Direction = 0 | 1 | 2 | 3
-const poseDirection = (orientation: number, yaw: number) =>
-  ((Math.round(angle(orientation - yaw) / (2 * step)) + 4) % 4) as Direction
-
-// The keyboard and point-and-click routes share the same padded collision map.
-// Sample short segments too, so a low frame rate can't skip through a desk.
-function clear(a: Point, b: Point) {
-  const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.075))
-  for (let i = 1; i <= n; i++) {
-    if (!canWalk(lerp(a.x, b.x, i / n), lerp(a.z, b.z, i / n))) return false
-  }
-  return true
-}
-
-function route(start: Point, end: Point): Point[] {
-  if (!canWalk(end.x, end.z)) return []
-  if (clear(start, end)) return [end]
-  // Flood fill on a quarter-metre grid, then shortcut visible waypoints.
-  const width = 8 * halfWidth
-  const size = width * 8 * halfDepth
-  const point = (index: number) => ({
-    x: (index % width) / 4 - halfWidth,
-    z: Math.floor(index / width) / 4 - halfDepth,
-  })
-  const index =
-    Math.round((start.z + halfDepth) * 4) * width + Math.round((start.x + halfWidth) * 4)
-  const previous = new Int32Array(size).fill(-1)
-  previous[index] = index
-  const queue = [index]
-  for (let head = 0; head < queue.length; head++) {
-    let current = queue[head]
-    const from = head === 0 ? start : point(current)
-    if (Math.hypot(end.x - from.x, end.z - from.z) < 0.4 && clear(from, end)) {
-      const path = [end]
-      while (current !== index) {
-        const parent = previous[current]
-        if (!clear(parent === index ? start : point(parent), path[0])) path.unshift(point(current))
-        current = parent
-      }
-      return path
-    }
-    for (const next of [current + 1, current - 1, current + width, current - width]) {
-      if (previous[next] !== -1 || !clear(from, point(next))) continue
-      previous[next] = current
-      queue.push(next)
-    }
-  }
-  return []
-}
-
-// Clamp a copy of the walkable surface to a small patch under the feet.
-// This splits the ring and shadow across treads even at inside corners.
-function groundMarker(floor: THREE.BufferGeometry, mine: boolean) {
-  const marker = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: { mine: { value: mine } },
-    vertexShader: `
-      varying vec2 delta;
-      void main(){
-        vec3 foot = modelMatrix[3].xyz;
-        delta = clamp(position.xz - foot.xz, -.68, .68);
-        vec3 local = vec3(delta.x,position.y - foot.y + .018,delta.y);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(local,1.);
-      }`,
-    fragmentShader: `
-      varying vec2 delta;
-      uniform bool mine;
-      void main() {
-        float radius = length(delta);
-        float shadow = length(delta / vec2(.39,.245));
-        float aa = min(.04, fwidth(radius)*.5);
-        float ring = 1. - smoothstep(.04-aa,.04+aa,abs(radius-.61));
-        gl_FragColor = vec4(.059,.018,.04,.34*(1.-smoothstep(.30,1.,shadow)));
-        if (mine && ring > 0.) gl_FragColor = vec4(.017,.708,1.,ring);
-        #include <colorspace_fragment>
-      }`,
-  })
-  return new THREE.Mesh(floor.clone(), marker)
-}
-
-class Character {
-  readonly label = document.createElement('button')
-  readonly status = document.createElement('span')
-  readonly reaction = document.createElement('span')
-  readonly group = new THREE.Group()
-  readonly sprite = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.36, 1.7),
-    new THREE.MeshBasicMaterial({ alphaTest: 0.5, alphaToCoverage: true }),
-  )
-  private readonly textures = new Map<number, THREE.CanvasTexture>()
-  private appearance = ''
-  private timer?: number
-  private gait = 0
-  private readonly shadow: ReturnType<Lighting['attachActor']>
-
-  constructor(
-    public player: Player,
-    readonly mine: boolean,
-    floor: THREE.BufferGeometry,
-    private readonly lighting: Lighting,
-    host: HTMLElement,
-    select: (id: string) => void,
-  ) {
-    this.group.position.set(player.x, floorHeight(player.x, player.z), player.z)
-    this.sprite.position.y = 0.84
-    this.shadow = lighting.attachActor(this.sprite)
-    this.group.add(this.sprite, groundMarker(floor, mine))
-    // Keep the local sprite on top if two people share an exact spawn point.
-    if (mine) this.sprite.renderOrder = 1
-    this.label.type = 'button'
-    this.label.className = mine ? 'nameplate self' : 'nameplate'
-    this.label.append(this.status, document.createTextNode(''))
-    this.label.onclick = () => select(this.player.id)
-    this.reaction.className = 'reaction'
-    this.reaction.hidden = true
-    host.append(this.label, this.reaction)
-    this.sync(player)
-  }
-
-  private clearTextures() {
-    for (const map of this.textures.values()) map.dispose()
-    this.textures.clear()
-    this.sprite.material.map = null
-  }
-
-  sync(p: Player) {
-    this.player = p
-    const key = JSON.stringify(p.avatar)
-    if (this.appearance !== key) {
-      this.clearTextures()
-      this.appearance = key
-    }
-    if (this.label.lastChild!.textContent !== p.name) this.label.lastChild!.textContent = p.name
-    this.label.classList.toggle('speaking', p.speaking)
-    const status = 'status ' + p.presence
-    if (this.status.className !== status) this.status.className = status
-    const title = p.name + ' · ' + presence[p.presence]
-    if (this.label.title !== title) this.label.title = title
-  }
-
-  react(emoji: string) {
-    clearTimeout(this.timer)
-    this.reaction.textContent = emoji
-    this.reaction.hidden = false
-    this.timer = window.setTimeout(() => {
-      this.reaction.hidden = true
-    }, 2700)
-  }
-
-  draw(yaw: number, pitch: number, dt: number) {
-    const p = this.player
-    const pos = this.group.position
-    const d = Math.hypot(p.x - pos.x, p.z - pos.z)
-    const moving = d > 0.001 && d < 2
-    const t = this.mine || !moving ? 1 : 1 - Math.exp(-19 * dt)
-    pos.x = lerp(pos.x, p.x, t)
-    pos.z = lerp(pos.z, p.z, t)
-    pos.y = floorHeight(pos.x, pos.z)
-    // Keep the sprite upright in world space. Compensate foreshortening
-    // at high viewing angles so facial features stay legible.
-    this.sprite.rotation.y = yaw
-    this.sprite.scale.y = Math.min(1.55, 1 / Math.cos(pitch))
-    this.sprite.position.y = 0.84 * this.sprite.scale.y
-    const { slope, avatarTint } = this.lighting
-    const direction = poseDirection(p.dir, yaw)
-    const casting = poseDirection(p.dir, Math.atan2(slope.x, slope.y))
-    this.gait = moving ? this.gait + d * t : 0
-    const frame = Math.floor(this.gait / 0.32) % 4
-    // Share pose textures when the camera and light see the same side.
-    for (const [key, map] of this.textures) {
-      const facing = Math.floor(key / 4)
-      if (facing !== direction && facing !== casting) {
-        map.dispose()
-        this.textures.delete(key)
-      }
-    }
-    this.sprite.material.color.copy(avatarTint)
-    this.sprite.material.map = this.pose(direction, frame)
-    this.shadow.update(pos, this.pose(casting, frame))
-    return moving
-  }
-
-  private pose(direction: Direction, frame: number) {
-    const key = direction * 4 + frame
-    let texture = this.textures.get(key)
-    if (!texture) {
-      texture = new THREE.CanvasTexture(drawAvatar(this.player.avatar, direction, frame))
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.minFilter = THREE.LinearMipmapLinearFilter
-      texture.magFilter = THREE.NearestFilter
-      texture.generateMipmaps = true
-      this.textures.set(key, texture)
-    }
-    return texture
-  }
-
-  destroy() {
-    clearTimeout(this.timer)
-    this.label.remove()
-    this.reaction.remove()
-    this.shadow.dispose()
-    this.group.removeFromParent()
-    this.group.traverse((part) => {
-      if (part instanceof THREE.Mesh) {
-        part.geometry.dispose()
-        part.material.dispose()
-      }
-    })
-    this.clearTextures()
-  }
-}
 
 const lowScale = 0.65
 
@@ -272,10 +59,15 @@ export class OfficeView {
   private readonly onMove: (p: Position) => void
   private readonly onSettings: () => void
   private readonly onSelect: (id: string) => void
-  private yaw: number
+  private readonly orbit: CameraOrbit
   private pitch: number
   private distance: number
   private waypoints: Point[] = []
+  private destination?: Seat
+  private waiting?: { seat: Seat; request: number }
+  private sequence = 0
+  private readonly seatAction = document.createElement('button')
+  private readonly hint = document.createElement('span')
   private lastTime = 0
   private lastSent = 0
   private pending = false
@@ -292,6 +84,7 @@ export class OfficeView {
     onMove: (p: Position) => void,
     onSettings: () => void,
     onSelect: (id: string) => void,
+    private readonly requestSeat: (seat: string, request: number) => boolean,
   ) {
     this.host = host
     this.self = self
@@ -299,14 +92,20 @@ export class OfficeView {
     this.onMove = onMove
     this.onSettings = onSettings
     this.onSelect = onSelect
-    this.yaw = settings.yaw
+    this.orbit = new CameraOrbit(settings.yaw)
+    settings.yaw = this.orbit.yaw
     this.pitch = settings.pitch
     this.distance = settings.distance
     this.target.set(self.x, floorHeight(self.x, self.z) + 0.75, self.z)
     const canvas = this.renderer.domElement
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;cursor:grab'
     canvas.setAttribute('aria-label', 'オフィスのフロア')
-    host.append(canvas)
+    this.seatAction.type = 'button'
+    this.seatAction.className = 'seat-action btn'
+    this.seatAction.onclick = () => this.toggleSeat()
+    this.hint.className = 'seat-hint'
+    this.hint.hidden = this.seatAction.hidden = true
+    host.append(canvas, this.seatAction, this.hint)
     this.resize.observe(host)
     this.bindControls(canvas)
     this.updateTime()
@@ -338,6 +137,10 @@ export class OfficeView {
         this.scene.add(member.group)
       }
     }
+    if (this.destination && this.occupied(this.destination)) {
+      this.releaseSeat()
+      tip('選んだ席に別のメンバーが座りました。')
+    }
     this.invalidate()
   }
 
@@ -365,6 +168,7 @@ export class OfficeView {
   }
 
   relocate(x: number, z: number) {
+    this.releaseSeat()
     this.waypoints = []
     this.keys.clear()
     this.pending = false
@@ -379,11 +183,18 @@ export class OfficeView {
 
   reset() {
     const { yaw, pitch, distance } = defaultSettings
+    this.orbit.reset(yaw)
     Object.assign(this.settings, { yaw, pitch, distance })
     this.changed()
   }
 
+  private rotate(direction: -1 | 1) {
+    this.settings.yaw = this.orbit.turn(direction)
+    this.changed()
+  }
+
   private changed() {
+    this.hint.hidden = true
     this.onSettings()
     this.invalidate()
   }
@@ -407,18 +218,24 @@ export class OfficeView {
     window.addEventListener(
       'keydown',
       (e) => {
-        if (!controls.has(e.code) || e.ctrlKey || e.metaKey || e.altKey || editable()) return
+        if (e.ctrlKey || e.metaKey || e.altKey || editable()) return
+        if (e.code === 'Space' && !document.activeElement?.matches('button,a')) {
+          e.preventDefault()
+          if (!e.repeat) this.toggleSeat()
+          return
+        }
+        if (!controls.has(e.code)) return
         e.preventDefault()
         if (e.code === 'KeyQ' || e.code === 'KeyE') {
-          if (!e.repeat) {
-            this.settings.yaw = angle(this.settings.yaw + (e.code === 'KeyQ' ? -step : step))
-            this.changed()
-          }
+          if (!e.repeat) this.rotate(e.code === 'KeyQ' ? -1 : 1)
         } else {
           // Don't lose a short key tap between two animation frames.
           const first = !this.keys.size
           this.keys.add(e.code)
-          this.waypoints = []
+          if (e.code !== 'KeyR' && e.code !== 'KeyF') {
+            this.stand()
+            this.waypoints = []
+          }
           if (first) this.walk(1 / 60)
           this.invalidate()
         }
@@ -426,10 +243,13 @@ export class OfficeView {
       { signal },
     )
     window.addEventListener('keyup', (e) => this.keys.delete(e.code), { signal })
-    let drag: { x: number; y: number; yaw: number; moved: boolean } | undefined
+    let drag: { x: number; y: number; pointer: number; moved: boolean } | undefined
     const stop = () => {
       this.keys.clear()
       this.waypoints = []
+      this.destination = undefined
+      this.hint.hidden = true
+      this.invalidate()
       drag = undefined
       canvas.style.cursor = 'grab'
       if (this.pending) this.send()
@@ -473,9 +293,10 @@ export class OfficeView {
     canvas.addEventListener(
       'pointerdown',
       (e) => {
-        if (e.button !== 0) return
+        if (e.button !== 0 || !e.isPrimary || drag) return
         canvas.setPointerCapture(e.pointerId)
-        drag = { x: e.clientX, y: e.clientY, yaw: this.settings.yaw, moved: false }
+        drag = { x: e.clientX, y: e.clientY, pointer: e.pointerId, moved: false }
+        this.hint.hidden = true
         canvas.style.cursor = 'grabbing'
       },
       { signal },
@@ -483,11 +304,19 @@ export class OfficeView {
     canvas.addEventListener(
       'pointermove',
       (e) => {
-        if (!drag) return
-        if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return
-        drag.moved = true
-        this.settings.yaw = angle(drag.yaw - (e.clientX - drag.x) * 0.009)
-        this.changed()
+        if (!drag) {
+          if (e.pointerType === 'mouse') this.hover(e.clientX, e.clientY)
+          return
+        }
+        if (drag.pointer === e.pointerId && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= 7)
+          drag.moved = true
+      },
+      { signal },
+    )
+    canvas.addEventListener(
+      'pointerleave',
+      () => {
+        this.hint.hidden = true
       },
       { signal },
     )
@@ -495,16 +324,21 @@ export class OfficeView {
     canvas.addEventListener(
       'pointerup',
       (e) => {
-        if (!drag) return
+        if (!drag || drag.pointer !== e.pointerId) return
         canvas.style.cursor = 'grab'
-        if (!drag.moved) this.pick(e.clientX, e.clientY)
+        const dx = e.clientX - drag.x,
+          dy = e.clientY - drag.y
+        // Commit once, on release. A short or vertical drag is neither
+        // a turn nor a floor/seat click.
+        if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) this.rotate(dx < 0 ? 1 : -1)
+        else if (!drag.moved && Math.hypot(dx, dy) < 7) this.pick(e.clientX, e.clientY)
         drag = undefined
       },
       { signal },
     )
   }
 
-  private pick(x: number, y: number) {
+  private hit(x: number, y: number) {
     const bounds = this.renderer.domElement.getBoundingClientRect()
     const point = new THREE.Vector2(
       ((x - bounds.left) / bounds.width) * 2 - 1,
@@ -512,16 +346,132 @@ export class OfficeView {
     )
     this.ray.setFromCamera(point, this.camera)
     const people = [...this.characters.values()]
-    const hit = this.ray.intersectObjects(people.map((c) => c.sprite))[0]
-    if (hit) {
-      this.onSelect(people.find((c) => c.sprite === hit.object)!.player.id)
+    const chair = this.office.pickSeat(this.ray.ray)
+    for (const hit of this.ray.intersectObjects(people.map((c) => c.sprite))) {
+      if (chair && chair.distance < hit.distance) break
+      const member = people.find((c) => c.sprite === hit.object)!
+      // Transparent space at the sides of a billboard can cover an adjacent seat.
+      if (hit.uv && member.opaque(hit.uv)) return { member }
+    }
+    return { seat: chair?.seat }
+  }
+
+  private occupied(seat: Seat) {
+    for (const c of this.characters.values()) if (!c.mine && c.player.seat === seat.id) return true
+    return false
+  }
+
+  private hover(x: number, y: number) {
+    const { seat, member } = this.hit(x, y)
+    const stand = member?.mine && this.self.seat
+    this.renderer.domElement.style.cursor = seat || member ? 'pointer' : 'grab'
+    this.hint.hidden = !seat && !stand
+    if (this.hint.hidden) return
+    this.hint.textContent =
+      stand || seat?.id === this.self.seat
+        ? '立ち上がる'
+        : seat && this.occupied(seat)
+          ? '使用中'
+          : '座る'
+    this.hint.style.left = clamp(x, 55, this.host.clientWidth - 55) + 'px'
+    this.hint.style.top = Math.max(42, y - 12) + 'px'
+  }
+
+  private pick(x: number, y: number) {
+    const { seat, member } = this.hit(x, y)
+    if (member) {
+      if (member.mine && this.self.seat) this.stand()
+      else this.onSelect(member.player.id)
+    } else if (seat) this.approach(seat)
+    else {
+      const goal = this.office.floor.pick(this.ray.ray)
+      if (goal) this.go(goal)
+    }
+  }
+
+  private go(goal: Point, seat?: Seat) {
+    const path = route(standingPosition(this.self), goal)
+    if (!path.length) {
+      if (seat) tip('この席までの道が見つかりません。')
       return
     }
-    const goal = this.office.floor.pick(this.ray.ray)
-    if (goal) {
-      this.waypoints = route(this.self, goal)
-      this.invalidate()
+    this.stand()
+    this.keys.clear()
+    this.waypoints = path
+    this.destination = seat
+    this.invalidate()
+  }
+
+  private approach(seat: Seat) {
+    if (this.self.seat === seat.id) return this.stand()
+    if (this.occupied(seat)) return tip('この席は使用中です。')
+    this.go(seat.exit, seat)
+  }
+
+  private nearbySeat() {
+    let nearest: Seat | undefined
+    let radius = 1.25
+    for (const seat of seats) {
+      const d = Math.hypot(this.self.x - seat.exit.x, this.self.z - seat.exit.z)
+      if (d < radius && !this.occupied(seat) && clear(this.self, seat.exit)) {
+        radius = d
+        nearest = seat
+      }
     }
+    return nearest
+  }
+
+  private toggleSeat() {
+    if (this.self.seat || this.destination || this.waiting) return this.stand()
+    const seat = this.nearbySeat()
+    if (seat) this.approach(seat)
+  }
+
+  private seatPrompt() {
+    const button = this.seatAction
+    const label = this.self.seat
+      ? '立ち上がる'
+      : this.destination || this.waiting
+        ? '移動を中止'
+        : !this.waypoints.length && this.nearbySeat()
+          ? '座る'
+          : ''
+    if (button.dataset.label === label) return
+    button.dataset.label = label
+    button.hidden = !label
+    if (label) {
+      button.setAttribute('aria-label', label)
+      button.innerHTML =
+        icon(this.self.seat ? PersonStanding : label === '座る' ? Armchair : X, 18) +
+        label +
+        '<kbd>Space</kbd>'
+    }
+  }
+
+  // A movement packet after a request releases the seat even if the room
+  // already granted it and the acknowledgement is still in flight.
+  releaseSeat() {
+    this.hint.hidden = true
+    if (this.destination) this.waypoints = []
+    this.waiting = this.destination = undefined
+    const seat = seatById(this.self.seat)
+    if (seat) Object.assign(this.self, seat.exit, { seat: null })
+    this.invalidate()
+  }
+
+  private stand() {
+    const notify = this.waiting || this.self.seat
+    this.releaseSeat()
+    if (notify) this.send()
+  }
+
+  seatResult(request: number, accepted: boolean) {
+    if (this.waiting?.request !== request) return
+    const { seat } = this.waiting
+    this.waiting = undefined
+    if (accepted) Object.assign(this.self, seatedPosition(seat))
+    else tip('この席は使用中です。')
+    this.invalidate()
   }
 
   private send() {
@@ -553,7 +503,7 @@ export class OfficeView {
       p.z = lerp(p.z, dest.z, t)
       if (t === 1) this.waypoints.shift()
     } else if (dx || dz) {
-      const dir = Math.atan2(dx, dz) + this.yaw
+      const dir = Math.atan2(dx, dz) + this.settings.yaw
       const x = p.x + Math.sin(dir) * speed,
         z = p.z + Math.cos(dir) * speed
       if (clear(p, { x, z: p.z })) p.x = x
@@ -564,6 +514,13 @@ export class OfficeView {
       this.pending = true
       if (performance.now() - this.lastSent >= 100) this.send()
     } else if (this.pending) this.send()
+    if (this.destination && !this.waypoints.length) {
+      const seat = this.destination
+      this.destination = undefined
+      if (this.pending) this.send()
+      const request = ++this.sequence
+      if (this.requestSeat(seat.id, request)) this.waiting = { seat, request }
+    }
   }
 
   private positionCamera(dt: number) {
@@ -572,7 +529,7 @@ export class OfficeView {
     const ease = 1 - Math.exp(-14 * dt)
     const approach = (from: number, to: number) =>
       Math.abs(to - from) < 0.001 ? to : lerp(from, to, ease)
-    this.yaw = angle(approach(this.yaw, this.yaw + angle(yaw - this.yaw)))
+    const turning = this.orbit.advance(yaw, ease)
     this.pitch = approach(this.pitch, pitch)
     this.distance = approach(this.distance, distance)
     const y = floorHeight(x, z) + 0.75
@@ -582,9 +539,9 @@ export class OfficeView {
     const elevation = degToRad(this.pitch)
     const radius = this.distance * Math.cos(elevation)
     this.camera.position.set(
-      this.target.x + radius * Math.sin(this.yaw),
+      this.target.x + radius * Math.sin(this.orbit.yaw),
       this.target.y + this.distance * Math.sin(elevation),
-      this.target.z + radius * Math.cos(this.yaw),
+      this.target.z + radius * Math.cos(this.orbit.yaw),
     )
     this.camera.lookAt(this.target)
     this.camera.updateMatrixWorld()
@@ -594,7 +551,7 @@ export class OfficeView {
       this.target.z !== z ||
       this.pitch !== pitch ||
       this.distance !== distance ||
-      Math.abs(angle(yaw - this.yaw)) > 0.00001
+      turning
     )
   }
 
@@ -603,14 +560,48 @@ export class OfficeView {
       height = this.host.clientHeight
     const used: { x: number; y: number; w: number }[] = []
     const projected = new THREE.Vector3()
-    // Place self first, then move overlapping labels upwards in rows.
-    for (const c of this.characters.values()) {
+    const anchors = Array.from(this.characters.values(), (c) => {
       projected.copy(c.group.position)
-      projected.y += c.sprite.scale.y * 1.69
+      projected.y += c.labelHeight
       projected.project(this.camera)
-      const x = Math.round(((1 + projected.x) * width) / 2)
-      let y = Math.round(((1 - projected.y) * height) / 2) - 4
+      const { x, y, z } = projected
+      const top = Math.round(((1 - y) * height) / 2) - 4
+      projected.copy(c.group.position)
+      projected.y += c.labelHeight - 0.72 * c.sprite.scale.y
+      projected.project(this.camera)
+      const size = Math.max(0, ((1 - projected.y) * height) / 2 - top)
+      return { c, x: Math.round(((1 + x) * width) / 2), y: top, z, size }
+    })
+    // A line of seated people viewed along a desk can put the nearest
+    // nameplate right across the next person's face. Move it beside the head.
+    for (const anchor of anchors) {
+      const { c, size, z } = anchor
+      let { x, y } = anchor
       const w = Math.min(170, 36 + Array.from(c.player.name).length * 13)
+      const blocked = (cx: number, cy: number) =>
+        anchors.some(
+          (a) =>
+            a !== anchor &&
+            a.z <= 1 &&
+            a.z >= -1 &&
+            Math.abs(a.x - cx) < (w + a.size) / 2 &&
+            cy > a.y + 6 &&
+            cy - 24 < a.y + a.size,
+        )
+      let side = ''
+      if (c.player.seat && blocked(x, y)) {
+        const middle = Math.round(y + size * 0.55 + 12)
+        const towardEdge = x > width / 2 ? 1 : -1
+        for (const sign of [towardEdge, -towardEdge]) {
+          const beside = Math.round(x + sign * (size * 0.57 + w / 2 + 9))
+          if (beside < w / 2 + 4 || beside > width - w / 2 - 4 || blocked(beside, middle)) continue
+          x = beside
+          y = middle
+          side = sign > 0 ? 'right' : 'left'
+          break
+        }
+      }
+      if (c.label.dataset.side !== side) c.label.dataset.side = side
       // Don't stack an unbounded column of names at a crowded spawn.
       // The member list still contains everyone, including off-screen people.
       const top = y - 3 * 31
@@ -621,13 +612,7 @@ export class OfficeView {
         y -= 31
       }
       const visible =
-        y >= top &&
-        projected.z <= 1 &&
-        projected.z >= -1 &&
-        x >= 0 &&
-        x <= width &&
-        y >= 24 &&
-        y < height + 25
+        y >= top && z <= 1 && z >= -1 && x >= 0 && x <= width && y >= 24 && y < height + 25
       c.label.hidden = !visible
       c.reaction.style.visibility = visible ? 'visible' : 'hidden'
       if (!visible) continue
@@ -656,11 +641,13 @@ export class OfficeView {
     ) {
       this.keys.clear()
       this.waypoints = []
+      this.destination = undefined
     }
     this.walk(dt)
+    this.seatPrompt()
     let moving = this.positionCamera(dt)
     for (const c of this.characters.values()) {
-      if (c.draw(this.yaw, degToRad(this.pitch), dt)) moving = true
+      if (c.draw(this.orbit.yaw, degToRad(this.pitch), dt)) moving = true
     }
     this.labels()
     this.office.update(this.renderer, this.camera, this.self, this.distance)
@@ -691,6 +678,7 @@ export class OfficeView {
 
   dispose() {
     this.controller.abort()
+    this.releaseSeat()
     window.clearTimeout(this.lightTimer)
     cancelAnimationFrame(this.request)
     this.resize.disconnect()
@@ -708,6 +696,8 @@ export class OfficeView {
     this.lens.dispose()
     this.office.dispose()
     this.renderer.dispose()
+    this.seatAction.remove()
+    this.hint.remove()
     this.renderer.domElement.remove()
   }
 }

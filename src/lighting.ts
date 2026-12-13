@@ -153,6 +153,7 @@ function litDust(slope: THREE.Vector2, daylight: THREE.Vector3) {
 
 export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture: THREE.Mesh) {
   const hero = new THREE.Vector3()
+  const seatHeight = { value: 0 }
   const slope = new THREE.Vector2()
   const daylight = new THREE.Vector3()
   const avatarTint = new THREE.Color()
@@ -169,32 +170,35 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
 
   function attachActor(sprite: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>) {
     const material = shadowMaterial(slope, true)
-    const silhouette = new THREE.Mesh(sprite.geometry, material)
+    const silhouette = new THREE.Mesh(sprite.geometry.clone(), material)
     silhouette.frustumCulled = false
     actors.scene.add(silhouette)
     lightSprite(sprite.material, slope, daylight)
 
     // The caster always faces along the light axis. Its dimensions are
     // independent of the extra screen-space height used for steep cameras.
-    function update(feet: THREE.Vector3, pose: THREE.Texture) {
+    function update(feet: THREE.Vector3, pose: THREE.Texture, center = 0.84, scale = 1) {
       const yaw = Math.atan2(slope.x, slope.y)
       const pos = silhouette.position
-      const y = feet.y + 0.84
+      const y = feet.y + center
       if (
         pos.x === feet.x &&
         pos.y === y &&
         pos.z === feet.z &&
+        silhouette.scale.y === scale &&
         silhouette.rotation.y === yaw &&
         material.uniforms.pose.value === pose
       )
         return
       pos.set(feet.x, y, feet.z)
+      silhouette.scale.setScalar(scale)
       silhouette.rotation.y = yaw
       material.uniforms.pose.value = pose
       actors.dirty = true
     }
     function dispose() {
       silhouette.removeFromParent()
+      silhouette.geometry.dispose()
       material.dispose()
       actors.dirty = true
     }
@@ -216,6 +220,7 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
       cutaway ? 'furniture' : receiver ? 'floor' : 'architecture'
     material.onBeforeCompile = (shader) => {
       shader.uniforms.hero = { value: hero }
+      shader.uniforms.seatHeight = seatHeight
       shader.uniforms.officeShadow = { value: objects.target.texture }
       shader.uniforms.actorShadow = { value: actors.target.texture }
       shader.uniforms.slope = { value: slope }
@@ -230,6 +235,7 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
         `
         varying vec3 worldPos;
         uniform vec3 hero, daylight;
+        uniform float seatHeight;
         uniform vec2 slope;
         uniform sampler2D officeShadow, actorShadow;
         ${windowTransmission}
@@ -241,12 +247,21 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
         vec3 axis = normalize(cameraPosition-hero);
         vec3 delta = worldPos-hero;
         float ahead = dot(delta,axis);
-        if (worldPos.y > hero.y-.77 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
+        // A seated player needs the cushion, arms and backrest in front of
+        // their silhouette. Still cut away monitors obscuring the face.
+        float separation = length(delta.xz);
+        bool support = seatHeight > 0. && (separation < (seatHeight > .75 ? 1.18 : .59)
+          || (delta.y < seatHeight - .42 && separation < 1.58));
+        if (!support && worldPos.y > hero.y-.77 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
           // A narrow vertical aperture keeps the silhouette clear at 15°
           // without erasing the tops of desks just below the player's feet.
           vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
           vec2 local = vec2(dot(delta,across),dot(delta,cross(across,axis)));
           float radius = length(local / vec2(.66,.96));
+          if (seatHeight > 0.) {
+            local.y -= seatHeight - .32;
+            radius = length(local / vec2(.52,.59));
+          }
           float threshold = smoothstep(1.,1.4,radius);
           float pattern = fract(.25 * (floor(gl_FragCoord.x) + 2.*floor(gl_FragCoord.y)));
           if (pattern >= threshold) discard;
@@ -323,5 +338,15 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
     objects.target.dispose()
     actors.target.dispose()
   }
-  return { hero, avatarTint, slope, daylight, attachActor, setLight, renderShadow, dispose }
+  return {
+    hero,
+    seatHeight,
+    avatarTint,
+    slope,
+    daylight,
+    attachActor,
+    setLight,
+    renderShadow,
+    dispose,
+  }
 }

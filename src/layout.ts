@@ -52,6 +52,8 @@ export const plants = [
 
 type Footprint = [x: number, z: number, width: number, depth: number]
 
+export const coffeeTableX = -8.76
+
 const furniture: Footprint[] = [
   ...islands.map(({ x, z, width }): Footprint => [x, z, width, 3.55]),
   ...plants.map(([x, z]): Footprint => [x, z, 0.7, 0.7]),
@@ -59,7 +61,7 @@ const furniture: Footprint[] = [
   [-9.8, -9.4, 3.25, 1],
   [9.8, -9.4, 3.25, 1],
   [-10.85, 0.2, 1.35, 3.65],
-  [-9, 0.2, 1.05, 2.1],
+  [coffeeTableX, 0.2, 1.05, 2.12],
   [-9.7, 3.85, 3.4, 1.4],
   [13.85, -1.65, 1.7, 5.05],
   [12.72, -0.66, 0.68, 2.05],

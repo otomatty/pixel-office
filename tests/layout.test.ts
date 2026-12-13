@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { angle, CameraOrbit, cameraYaw, quarterTurn } from '../src/camera'
 import {
   canWalk,
   coworkers,
@@ -106,11 +107,11 @@ test('中央から奥と両側に三段で上がり、角でも高さは重複�
   }
 })
 
-test('カメラを45度ずつ回すと視線の手前にある一面または二面だけを隠す', () => {
+test('カメラの4方向と回転途中で視線の手前にある一面または二面だけを隠す', () => {
   const hidden = (x: number, z: number) =>
     walls.filter((wall) => !wallVisible(wall, { x, z })).map((wall) => wall.name)
   const radius = 27 * Math.cos(Math.PI / 12)
-  const expected = [
+  const expected: ReturnType<typeof hidden>[] = [
     ['south'],
     ['south', 'east'],
     ['east'],
@@ -128,4 +129,40 @@ test('カメラを45度ずつ回すと視線の手前にある一面または二
   })
   expect(hidden(0, 0)).toEqual([])
   expect(hidden(halfWidth - 0.2, -halfDepth + 0.1)).toEqual(['north', 'east'])
+})
+
+test('保存されている角度を最も近い4方向に揃え、左右4回の回転で元に戻る', () => {
+  const headings = [0, quarterTurn, Math.PI, -quarterTurn]
+  for (const [i, yaw] of headings.entries()) {
+    for (const offset of [-0.74, 0.0, 0.74]) {
+      for (const cycle of [-8, -1, 0, 1, 10]) {
+        expect(cameraYaw(yaw + offset + cycle * 4 * quarterTurn)).toBe(yaw)
+      }
+    }
+    expect(cameraYaw(yaw + quarterTurn)).toBe(headings[(i + 1) % 4])
+    expect(cameraYaw(yaw - quarterTurn)).toBe(headings[(i + 3) % 4])
+  }
+})
+
+test('回転中に連続で押しても指定した方向のまま1周し、リセットで回転を中止する', () => {
+  for (const direction of [-1, 1] as const) {
+    const orbit = new CameraOrbit(Math.PI)
+    let heading = orbit.yaw
+    for (let i = 0; i < 4; i++) heading = orbit.turn(direction)
+    let total = 0
+    for (let frame = 0; frame < 100; frame++) {
+      const previous = orbit.yaw
+      const moving = orbit.advance(heading, 0.36)
+      const step = direction * angle(orbit.yaw - previous)
+      expect(step).toBeGreaterThanOrEqual(-1e-10)
+      expect(step).toBeLessThanOrEqual(quarterTurn + 1e-10)
+      total += step
+      if (!moving) break
+    }
+    expect(total).toBeCloseTo(2 * Math.PI, 8)
+    expect(orbit.yaw).toBe(Math.PI)
+    for (let i = 0; i < 4; i++) orbit.turn(direction)
+    orbit.reset(Math.PI)
+    expect(orbit.advance(Math.PI, 0.36)).toBe(false)
+  }
 })

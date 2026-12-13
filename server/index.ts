@@ -1,3 +1,4 @@
+import { cameraYaw } from '../src/camera'
 import { DurableObject } from 'cloudflare:workers'
 import type { Profile, Session } from '../src/types'
 import { cookie, googleIdentity, redirect, startGoogle, type Credentials } from './google'
@@ -147,7 +148,7 @@ export class Office extends DurableObject<Env> {
     if (path === '/api/profile' && method === 'PATCH') {
       if (input.settings !== undefined) {
         if (!validSettings(input.settings)) return error(400, '設定値を確認してください。')
-        user.settings = input.settings
+        user.settings = { ...input.settings, yaw: cameraYaw(input.settings.yaw) }
       }
       if (input.name !== undefined) {
         if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 24) {
