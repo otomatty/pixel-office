@@ -16,7 +16,7 @@
 body {
   margin: 0;
   overflow: hidden;
-  background: linear-gradient(#8fcef8, #e7f7fd 73%, #b1d5fc);
+  background: #28292c;
   height: 100dvh;
 }
 [hidden],
@@ -325,6 +325,39 @@ button svg {
   height: 41px;
   border-radius: 10px;
 }
+.seat-action.btn {
+  position: absolute;
+  left: 50%;
+  translate: -50%;
+  bottom: calc(var(--edge) + 94px);
+  height: 42px;
+  z-index: 4;
+  padding: 0 12px 4px;
+  white-space: nowrap;
+}
+.seat-action kbd {
+  border-radius: 5px;
+  font: 700 12px monospace;
+  background: #e9e6db;
+  box-shadow: 0 2px 0 #c8c3b6;
+  padding: 3px 6px;
+}
+@media (pointer: coarse), (max-width: 520px) {
+  .seat-action kbd {
+    display: none;
+  }
+}
+.seat-hint {
+  position: absolute;
+  z-index: 4;
+  color: white;
+  font-weight: 750;
+  pointer-events: none;
+  background: #292940ed;
+  padding: 4px 10px;
+  border-radius: 7px;
+  transform: translate(-50%, -100%);
+}
 .nameplate,
 .reaction {
   position: absolute;
@@ -370,6 +403,23 @@ button svg {
   border-top: 6px solid #3b5ce4;
   border-bottom: none;
   filter: drop-shadow(0 2px white);
+}
+.nameplate.self[data-side='left']:after,
+.nameplate.self[data-side='right']:after {
+  top: calc(50% - 6px);
+  bottom: auto;
+  border: 6px solid transparent;
+  filter: none;
+}
+.nameplate.self[data-side='left']:after {
+  left: 100%;
+  border-left-color: #3b5ce4;
+  filter: drop-shadow(2px 0 white);
+}
+.nameplate.self[data-side='right']:after {
+  left: -12px;
+  border-right-color: #3b5ce4;
+  filter: drop-shadow(-2px 0 white);
 }
 .nameplate.speaking {
   box-shadow: 0 0 0 3px #54fa9e;
@@ -871,12 +921,4 @@ article.mine div {
     max-width: 95vw;
     bottom: 180px;
   }
-}
-#sky {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  image-rendering: pixelated;
-  pointer-events: none;
 }

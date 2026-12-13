@@ -3,6 +3,8 @@ import { expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { Room, placePlayer } from '../server/room'
 import { canWalk, spawn } from '../src/layout'
+import { seats, seatedPosition } from '../src/seats'
+import type { Player, ServerEvent } from '../src/types'
 import { defaultAvatar, defaultSettings } from '../src/types'
 import { day, publicPlayer, Store } from '../server/store'
 import { readProfileBody, sanitizePatch, validAvatar, validSettings } from '../server/validation'
@@ -242,4 +244,82 @@ test('knocks require both members to be available and rejected knocks consume no
   expect(received.map((message) => JSON.parse(message))).toEqual([
     { type: 'knock', from: 'sender' },
   ])
+})
+
+test('着席は近くの空席だけに限定し、休止復帰・移動・退出で二重着席を防ぐ', () => {
+  const db = database()
+  const seat = seats[0]
+  const users = [db.demo('')!, db.demo('')!]
+  const sockets = users.map((user) => {
+    let state = { player: publicPlayer(user), expires: Date.now() + 60000 }
+    return {
+      id: user.id,
+      messages: [] as ServerEvent[],
+      readyState: WebSocket.OPEN,
+      send(value: string) {
+        this.messages.push(JSON.parse(value))
+      },
+      serializeAttachment(value: typeof state) {
+        state = structuredClone(value)
+      },
+      deserializeAttachment() {
+        return structuredClone(state)
+      },
+    }
+  })
+  const wake = () =>
+    new Room({
+      storage: { sql: { exec() {} } },
+      getTags: (socket: { id: string }) => [socket.id],
+      getWebSockets: () => sockets,
+    } as unknown as DurableObjectState)
+  let room = wake()
+  const player = (i: number): Player => room.peers.get(users[i].id)!.player
+  const send = (i: number, message: unknown) =>
+    room.receive(room.peers.get(users[i].id)!.socket, JSON.stringify(message))
+  const sit = (i: number, id = seat.id) => {
+    send(i, { type: 'sit', seat: id, request: 15 })
+    return sockets[i].messages.at(-1)
+  }
+  const denied: ServerEvent = { type: 'sit', request: 15, accepted: false }
+  const granted = { ...denied, accepted: true }
+  const move = { type: 'update', patch: seat.exit }
+  expect(sit(0)).toEqual(denied)
+  send(0, { type: 'update', patch: seatedPosition(seat) })
+  expect(player(0).seat).toBeNull()
+  for (const i of [0, 1]) send(i, move)
+  expect(sit(0, 'invalid')).toEqual(denied)
+  expect(sit(0)).toEqual(granted)
+  const sitting = seatedPosition(seat)
+  expect(player(0)).toMatchObject(sitting)
+  expect(sockets[1].messages.at(-1)).toEqual({ type: 'update', id: users[0].id, patch: sitting })
+  expect(sit(1)).toEqual(denied)
+  send(0, { type: 'update', patch: { dir: 1, seat: null, audio: true } })
+  expect(player(0)).toMatchObject({ ...sitting, audio: true })
+  room.updateProfile({ ...users[0], ...player(0), name: 'テスト' })
+  room = wake()
+  expect(player(0)).toMatchObject({ ...sitting, name: 'テスト' })
+  expect(sit(1)).toEqual(denied)
+  send(0, move)
+  expect(sockets[1].messages.at(-1)).toMatchObject({
+    type: 'update',
+    patch: { ...seat.exit, seat: null },
+  })
+  expect(sit(1)).toEqual(granted)
+  room.close(room.peers.get(users[1].id)!.socket)
+  expect(sit(0)).toEqual(granted)
+})
+
+test('着席中に設定や位置を保存しても次回は席のそばの歩ける床に立つ', () => {
+  const store = database()
+  const user = store.demo('')!
+  const token = store.login(user.id)
+  for (const [i, seat] of seats.entries()) {
+    const active = { ...user, ...seatedPosition(seat) }
+    if (i % 2) store.checkpoint(active)
+    else store.save(active)
+    const saved = store.session(token)!.user
+    expect(saved).toMatchObject(seat.exit)
+    expect(saved.seat).toBeFalsy()
+  }
 })

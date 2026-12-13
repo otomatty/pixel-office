@@ -1,5 +1,20 @@
 import { expect, test } from 'bun:test'
-import { canWalk, coworkers, entrance, halfDepth, halfWidth, islands, spawn } from '../src/layout'
+import { angle, CameraOrbit, cameraYaw, quarterTurn } from '../src/camera'
+import {
+  canWalk,
+  coworkers,
+  entrance,
+  halfDepth,
+  halfWidth,
+  islands,
+  spawn,
+  floorHeight,
+  steps,
+  stepRise,
+  upperLevel,
+  walls,
+  wallVisible,
+} from '../src/layout'
 
 test('32 × 20 m のフロアに収まり、入口と初期位置に立てる', () => {
   expect([halfWidth * 2, halfDepth * 2]).toEqual([32, 20])
@@ -66,5 +81,88 @@ test('初期位置から全方向の外周、入口、ラウンジとカフェ�
       }
     }
     expect(open, `Isolated floor at (${x}, ${z})`).toBe(false)
+  }
+})
+
+test('中央から奥と両側に三段で上がり、角でも高さは重複しない', () => {
+  expect(floorHeight(spawn.x, spawn.z)).toBe(0)
+  expect(floorHeight(entrance.x, entrance.z)).toBe(0)
+  expect(upperLevel).toBeCloseTo(0.54)
+  for (const [i, { halfSpan, rear }] of steps.entries()) {
+    expect(canWalk(0, rear)).toBe(true)
+    expect(floorHeight(0, rear + 0.01)).toBeCloseTo(i * stepRise)
+    expect(floorHeight(0, rear)).toBeCloseTo((i + 1) * stepRise)
+    for (const s of [-1, 1]) {
+      expect(canWalk(s * halfSpan, 1)).toBe(true)
+      expect(floorHeight(s * (halfSpan - 0.01), 1)).toBeCloseTo(i * stepRise)
+      expect(floorHeight(s * halfSpan, 1)).toBeCloseTo((i + 1) * stepRise)
+      expect(floorHeight(s * halfSpan, rear)).toBeCloseTo((i + 1) * stepRise)
+    }
+  }
+  for (const { x, z, width } of islands) {
+    for (const s of [-1, 1])
+      for (const end of [-1, 1]) {
+        expect(floorHeight(x + (s * width) / 2, z + end * 1.775)).toBe(floorHeight(x, z))
+      }
+  }
+})
+
+test('カメラの4方向と回転途中で視線の手前にある一面または二面だけを隠す', () => {
+  const hidden = (x: number, z: number) =>
+    walls.filter((wall) => !wallVisible(wall, { x, z })).map((wall) => wall.name)
+  const radius = 27 * Math.cos(Math.PI / 12)
+  const expected: ReturnType<typeof hidden>[] = [
+    ['south'],
+    ['south', 'east'],
+    ['east'],
+    ['north', 'east'],
+    ['north'],
+    ['north', 'west'],
+    ['west'],
+    ['south', 'west'],
+  ]
+  expected.forEach((names, i) => {
+    const yaw = (i * Math.PI) / 4
+    expect(hidden(spawn.x + radius * Math.sin(yaw), spawn.z + radius * Math.cos(yaw))).toEqual(
+      names,
+    )
+  })
+  expect(hidden(0, 0)).toEqual([])
+  expect(hidden(halfWidth - 0.2, -halfDepth + 0.1)).toEqual(['north', 'east'])
+})
+
+test('保存されている角度を最も近い4方向に揃え、左右4回の回転で元に戻る', () => {
+  const headings = [0, quarterTurn, Math.PI, -quarterTurn]
+  for (const [i, yaw] of headings.entries()) {
+    for (const offset of [-0.74, 0.0, 0.74]) {
+      for (const cycle of [-8, -1, 0, 1, 10]) {
+        expect(cameraYaw(yaw + offset + cycle * 4 * quarterTurn)).toBe(yaw)
+      }
+    }
+    expect(cameraYaw(yaw + quarterTurn)).toBe(headings[(i + 1) % 4])
+    expect(cameraYaw(yaw - quarterTurn)).toBe(headings[(i + 3) % 4])
+  }
+})
+
+test('回転中に連続で押しても指定した方向のまま1周し、リセットで回転を中止する', () => {
+  for (const direction of [-1, 1] as const) {
+    const orbit = new CameraOrbit(Math.PI)
+    let heading = orbit.yaw
+    for (let i = 0; i < 4; i++) heading = orbit.turn(direction)
+    let total = 0
+    for (let frame = 0; frame < 100; frame++) {
+      const previous = orbit.yaw
+      const moving = orbit.advance(heading, 0.36)
+      const step = direction * angle(orbit.yaw - previous)
+      expect(step).toBeGreaterThanOrEqual(-1e-10)
+      expect(step).toBeLessThanOrEqual(quarterTurn + 1e-10)
+      total += step
+      if (!moving) break
+    }
+    expect(total).toBeCloseTo(2 * Math.PI, 8)
+    expect(orbit.yaw).toBe(Math.PI)
+    for (let i = 0; i < 4; i++) orbit.turn(direction)
+    orbit.reset(Math.PI)
+    expect(orbit.advance(Math.PI, 0.36)).toBe(false)
   }
 })

@@ -17,6 +17,7 @@ export type Settings = {
   camera: string
 }
 export type Player = Position & {
+  seat?: string | null
   id: string
   name: string
   avatar: Avatar
@@ -32,6 +33,7 @@ export type Member = { id: string; name: string; email: string; admin: boolean; 
 export type Chat = { id: string; from: string; name: string; body: string; time: number }
 export type Changes = Partial<Omit<Player, 'id' | 'name'>>
 export type ClientEvent =
+  | { type: 'sit'; seat: string; request: number }
   | { type: 'reaction'; emoji: string }
   | { type: 'update'; patch: Changes }
   | { type: 'signal'; to: string; data: unknown }
@@ -39,6 +41,7 @@ export type ClientEvent =
   | { type: 'knock'; to: string }
   | { type: 'ping' }
 export type ServerEvent =
+  | { type: 'sit'; request: number; accepted: boolean }
   | { type: 'disconnect'; code: number }
   | { type: 'reaction'; from: string; emoji: string }
   | { type: 'init'; players: Player[]; messages: Chat[] }

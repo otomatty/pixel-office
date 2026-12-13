@@ -1,3 +1,5 @@
+import { cameraYaw } from '../src/camera'
+import { standingPosition } from '../src/seats'
 import { canWalk, entrance, spawn } from '../src/layout'
 import { defaultAvatar, defaultSettings } from '../src/types'
 import type { Chat, Member, Player, Profile } from '../src/types'
@@ -23,6 +25,7 @@ function member(row: Account): Member {
 function profile(row: Account): Profile {
   const prefs = JSON.parse(row.prefs)
   if (!canWalk(prefs.x, prefs.z)) Object.assign(prefs, spawn)
+  if (prefs.settings) prefs.settings.yaw = cameraYaw(prefs.settings.yaw)
   return {
     id: row.id,
     email: row.email,
@@ -43,7 +46,20 @@ function profile(row: Account): Profile {
 
 export function publicPlayer(user: Profile): Player {
   const { id, name, avatar, x, z, dir, presence, audio, video, share, speaking } = user
-  return { id, name, avatar, x, z, dir, presence, audio, video, share, speaking }
+  return {
+    id,
+    name,
+    avatar,
+    x,
+    z,
+    dir,
+    seat: user.seat ?? null,
+    presence,
+    audio,
+    video,
+    share,
+    speaking,
+  }
 }
 
 export class Store {
@@ -152,12 +168,16 @@ export class Store {
     if (row) return { user: profile(row), expires: row.expires }
   }
 
-  save({ name, avatar, settings, x, z, dir, presence, first, id }: Profile) {
+  save(user: Profile) {
+    const { name, avatar, settings, dir, presence, first, id } = user
+    const { x, z } = standingPosition(user)
     const prefs = JSON.stringify({ avatar, settings, x, z, dir, presence, first })
     this.sql.exec('UPDATE accounts SET name=?,prefs=? WHERE id=?', name, prefs, id)
   }
 
-  checkpoint({ id, x, z, dir, presence, avatar }: Player) {
+  checkpoint(player: Player) {
+    const { id, dir, presence, avatar } = player
+    const { x, z } = standingPosition(player)
     this.sql.exec(
       'UPDATE accounts SET prefs=json_patch(prefs,?) WHERE id=?',
       JSON.stringify({ x, z, dir, presence, avatar }),
