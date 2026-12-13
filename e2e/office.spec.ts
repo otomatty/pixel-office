@@ -1,3 +1,5 @@
+import { PerspectiveCamera, Vector3 } from 'three'
+import { floorHeight, upperLevel, stepRise, steps } from '../src/layout'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import type { Profile, ServerEvent, Session } from '../src/types'
 
@@ -112,3 +114,35 @@ test('画質とカメラを保存し、通信断の後も同じユーザーで�
   await button(page, '保存').click()
   await expect.poll(async () => (await profile(page)).avatar.hair).not.toBe(me.avatar.hair)
 })
+
+for (const [label, goal] of [
+  ['上段の床', new Vector3(1.15, upperLevel, -3.5)],
+  ['一段目の垂直面', new Vector3(1.15, stepRise / 2, steps[0].rear)],
+] as const) {
+  test(`低い視点から${label}をクリックすると指定地点まで歩く`, async ({ page }) => {
+    const me = await enter(page)
+    await expect(page.locator('.link-state.live')).toBeVisible()
+    const bounds = (await page.getByLabel('オフィスのフロア').boundingBox())!
+    const { distance, pitch } = me.settings
+    const tilt = (pitch * Math.PI) / 180
+    const camera = new PerspectiveCamera(22, bounds.width / bounds.height, 0.1, 110)
+    camera.position.set(me.x, 0.75 + distance * Math.sin(tilt), me.z + distance * Math.cos(tilt))
+    camera.lookAt(me.x, 0.75, me.z)
+    camera.updateMatrixWorld()
+    const click = goal.clone().project(camera)
+    await page.mouse.click(
+      bounds.x + ((1 + click.x) * bounds.width) / 2,
+      bounds.y + ((1 - click.y) * bounds.height) / 2,
+    )
+    await expect
+      .poll(
+        async () => {
+          const pos = await profile(page)
+          if (floorHeight(pos.x, pos.z) !== floorHeight(goal.x, goal.z)) return Infinity
+          return Math.hypot(pos.x - goal.x, pos.z - goal.z)
+        },
+        { timeout: 30000 },
+      )
+      .toBeLessThan(0.12)
+  })
+}

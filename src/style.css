@@ -16,7 +16,7 @@
 body {
   margin: 0;
   overflow: hidden;
-  background: linear-gradient(#8fcef8, #e7f7fd 73%, #b1d5fc);
+  background: #28292c;
   height: 100dvh;
 }
 [hidden],
@@ -871,12 +871,4 @@ article.mine div {
     max-width: 95vw;
     bottom: 180px;
   }
-}
-#sky {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  image-rendering: pixelated;
-  pointer-events: none;
 }

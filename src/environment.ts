@@ -1,10 +1,10 @@
-import { drawSky, generator, paint } from './sky'
+import { generator } from './canvas'
 import * as THREE from 'three'
-import { boards, wall, rugs, windowView } from './surfaces'
-import { entrance, halfDepth, halfWidth, islands, plants } from './layout'
+import { floorHeight, halfWidth, islands, plants, wallVisible } from './layout'
+import { buildFloor, floorPlan } from './floor'
+import { buildWalls } from './walls'
+import { createExterior } from './exterior'
 
-const W = 2 * halfWidth,
-  D = 2 * halfDepth
 const wood = '#c47c49',
   oak = '#efb877',
   walnut = '#955939'
@@ -13,19 +13,14 @@ const white = '#fff4df',
   silk = '#fffdf2',
   mint = '#68c9a3'
 const accents = ['#f98462', '#6fadd9', '#ffd367', mint, '#ae90cd', '#427b9c']
-const shadowSpan = W + 8
+const shadowSpan = halfWidth * 2 + 8
 const eye = new THREE.Vector3()
 const hero = new THREE.Vector3()
 
-export function updateOcclusion(camera: THREE.Camera, x: number, z: number) {
-  eye.copy(camera.position)
-  hero.set(x, 0.85, z)
-}
-
-// Cut a stippled aperture through foreground walls and objects covering the avatar.
-function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
-  material.customProgramCacheKey = () => (shadow ? 'sunlit' : 'window')
-  material.addEventListener('dispose', () => shadow?.dispose())
+// Cut a stippled aperture through foreground furniture covering the avatar.
+function sunlit(material: THREE.Material, shadow: THREE.DataTexture, cutaway = false) {
+  material.customProgramCacheKey = () => (cutaway ? 'furniture' : 'floor')
+  material.addEventListener('dispose', () => shadow.dispose())
   material.onBeforeCompile = (shader) => {
     shader.uniforms.officeEye = { value: eye }
     shader.uniforms.hero = { value: hero }
@@ -38,14 +33,15 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
       )
     shader.fragmentShader =
       'varying vec3 worldPos; uniform vec3 hero, officeEye; uniform sampler2D officeShadow;\n' +
-      shader.fragmentShader.replace(
+      shader.fragmentShader
+    if (cutaway)
+      shader.fragmentShader = shader.fragmentShader.replace(
         '#include <clipping_planes_fragment>',
         `
-        if (worldPos.z < -${halfDepth - 0.9} && officeEye.z < hero.z-1. && worldPos.y > 1.5 && worldPos.z < hero.z) discard;
         vec3 axis = normalize(officeEye-hero);
         vec3 delta = worldPos-hero;
         float ahead = dot(delta,axis);
-        if (worldPos.y > .08 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
+        if (worldPos.y > hero.y-.77 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
           // A narrow vertical aperture keeps the silhouette clear at 15°
           // without erasing the tops of desks just below the player's feet.
           vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
@@ -57,10 +53,9 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
         }
       `,
       )
-    if (shadow)
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <opaque_fragment>',
-        `
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
       vec2 uvShadow = (worldPos.xz + vec2(-.48,.72)*worldPos.y + ${shadowSpan / 2}.) / ${shadowSpan}.;
       float shade = 0.;
       for(int i = 0; i<4; i++) {
@@ -71,7 +66,7 @@ function cutaway(material: THREE.Material, shadow?: THREE.DataTexture) {
       outgoingLight *= mix(vec3(1.), vec3(.57,.56,.64), shade*.25);
       #include <opaque_fragment>
     `,
-      )
+    )
   }
   return material
 }
@@ -108,139 +103,11 @@ function daylight() {
   return { shadow, cast }
 }
 
-function texture(ctx: CanvasRenderingContext2D) {
-  const map = new THREE.CanvasTexture(ctx.canvas)
-  map.colorSpace = THREE.SRGBColorSpace
-  map.magFilter = THREE.NearestFilter
-  return new THREE.MeshBasicMaterial({ map })
-}
-
-function floorPlan() {
-  const px = 64
-  const ctx = paint(W * px, D * px)
-  // Stagger the board seams between rows of tiles.
-  ctx.fillStyle = '#ffdaac'
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
-  ctx.globalAlpha = 0.63
-  for (let y = 0; y < ctx.canvas.height; y += boards.height) {
-    const start = (y / boards.height) % 2 ? -boards.width / 2 : 0
-    for (let x = start; x < ctx.canvas.width; x += boards.width) ctx.drawImage(boards, x, y)
-  }
-  ctx.globalAlpha = 1
-  ctx.setTransform(px, 0, 0, px, halfWidth * px, halfDepth * px)
-  // Brass plugs mark four-metre grid intersections in the boards.
-  for (let x = -halfWidth + 4; x < halfWidth; x += 4)
-    for (let z = -halfDepth + 4; z < halfDepth; z += 4) {
-      ctx.fillStyle = '#a96335'
-      ctx.fillRect(x - 0.064, z - 0.064, 0.128, 0.128)
-      ctx.fillStyle = '#ffe49a'
-      ctx.fillRect(x - 0.046, z - 0.046, 0.092, 0.092)
-    }
-  // Project the four window bays across the boards.
-  ctx.save()
-  ctx.transform(1, 0, -0.49, 1, -0.49 * halfDepth, 0)
-  const sun = ctx.createLinearGradient(0, -halfDepth, 0, 7)
-  sun.addColorStop(0, '#fffde1c8')
-  sun.addColorStop(1, '#ffea8606')
-  ctx.fillStyle = sun
-  for (const side of [-1, 1])
-    for (let i = 0; i < 5; i++) {
-      const x = side * (i < 3 ? 3.1 + 1.77 * i : 12.6 + 1.77 * (i - 3))
-      for (const offset of [-0.83, 0.025]) {
-        ctx.fillRect(x + offset, -9.9, 0.8, 4.85)
-        ctx.fillRect(x + offset, -4.9, 0.8, 8.5)
-      }
-    }
-  ctx.restore()
-  function mat(
-    x: number,
-    z: number,
-    w: number,
-    d: number,
-    c: string,
-    edge: string,
-    pattern?: keyof typeof rugs,
-  ) {
-    ctx.fillStyle = '#88432750'
-    ctx.fillRect(x - w / 2 + 0.05, z - d / 2 + 0.04, w, d)
-    ctx.fillStyle = c
-    ctx.fillRect(x - w / 2, z - d / 2, w, d)
-    if (pattern) {
-      ctx.globalAlpha = 0.8
-      ctx.drawImage(rugs[pattern], x - w / 2 + 0.11, z - d / 2 + 0.11, w - 0.22, d - 0.22)
-      ctx.globalAlpha = 1
-    }
-    ctx.strokeStyle = edge
-    ctx.lineWidth = 0.04
-    ctx.strokeRect(x - w / 2 + 0.1, z - d / 2 + 0.1, w - 0.2, d - 0.2)
-    for (let k = 0; k < w - 0.2; k += 0.12) {
-      for (const side of [-1, 1]) {
-        ctx.fillStyle = edge
-        ctx.fillRect(x - w / 2 + k + 0.06, z + (side * d) / 2, 0.065, side * 0.08)
-      }
-    }
-  }
-  mat(-9.66, 0.34, 4.06, 4.34, '#3e9195', '#d0efc3', 'teal')
-  mat(-13.52, -7.36, 3.4, 2.6, '#d07443', '#ffd49c', 'rust')
-  mat(12.2, 5.6, 5.28, 4.5, '#356873', '#fcefc2', 'teal')
-  mat(9.46, 1.5, 3.98, 4.04, '#e37550', '#ffe2a0', 'rust')
-  mat(0, entrance.z, 3.33, 1.52, '#326d71', '#b4f1d0')
-  ctx.font = 'bold .56px monospace'
-  ctx.textAlign = 'center'
-  ctx.fillStyle = white
-  ctx.fillText('WELCOME', 0, entrance.z + 0.21)
-
-  function shadow(x: number, z: number, w: number, d: number) {
-    ctx.save()
-    ctx.shadowColor = '#733c2680'
-    ctx.shadowBlur = 16
-    ctx.fillStyle = '#77362048'
-    ctx.fillRect(x - w / 2 - 0.08, z - d / 2 + 0.08, w + 0.05, d + 0.06)
-    ctx.restore()
-  }
-  for (const { x, z, width, seatsPerSide: n } of islands) {
-    shadow(x, z, width, 2)
-    for (const side of [-1, 1]) {
-      for (let i = 0; i < n; i++)
-        shadow(x + (width / n) * (i + 0.5 - n / 2), z + side * 1.27, 0.57, 0.57)
-    }
-  }
-  for (const [x, z] of plants) shadow(x, z, 0.77, 0.78)
-  shadow(-10.85, 0.2, 1.35, 3.65)
-  shadow(-9, 0.2, 1.05, 2)
-  shadow(-9.7, 3.85, 3.4, 1.4)
-  shadow(13.85, -1.65, 1.7, 5.05)
-  shadow(9.45, 1.5, 1.65, 1.4)
-  for (const side of [-1, 1]) shadow(9.45, 1.5 + side * 1.119, 0.57, 0.57)
-  shadow(12.2, 5.6, 4, 1.65)
-  shadow(-13.5, -7, 2.1, 0.8)
-  shadow(-9.7, -5.6, 3.55, 1.42)
-  shadow(-13.6, 0.1, 0.85, 6.5)
-  shadow(0, -halfDepth, W, 1.2)
-  for (const side of [-1, 1]) {
-    shadow(side * halfWidth, 0, 0.7, D)
-    shadow(side * 13.5, -8.85, 3.5, 1.08)
-  }
-  return texture(ctx)
-}
-
-function sky() {
-  const ctx = drawSky()
-  const map = new THREE.CanvasTexture(ctx)
-  map.colorSpace = THREE.SRGBColorSpace
-  map.magFilter = THREE.NearestFilter
-  return map
-}
-
-// All opaque cuboids are baked into one vertex-coloured mesh. The palette
+// Bake cuboids together by visibility group. The palette
 // encodes a consistent warm key light and cool shade without shadow maps.
 export function buildOffice(scene: THREE.Scene) {
   const sun = daylight()
-  scene.background = sky()
-  scene.add(new THREE.HemisphereLight(0xfff2cc, 0xe2c6b3, 2.4))
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), cutaway(floorPlan(), sun.shadow))
-  floor.rotation.x = -Math.PI / 2
-  scene.add(floor)
+  scene.background = new THREE.Color(0x28292c)
   const cube = new THREE.BoxGeometry()
   const vert = cube.attributes.position
   const normal = cube.attributes.normal
@@ -250,9 +117,24 @@ export function buildOffice(scene: THREE.Scene) {
   const rand = generator()
   const pick = () => accents[Math.floor(rand() * accents.length)]
   const color = new THREE.Color()
-  let castShadows = true
+  function flush(
+    parent: THREE.Object3D,
+    material: THREE.Material = new THREE.MeshBasicMaterial({ vertexColors: true }),
+  ) {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+    geometry.setIndex(index.slice())
+    parent.add(new THREE.Mesh(geometry, material))
+    p.length = colors.length = index.length = 0
+  }
+
+  let placingFurniture = false
   function box(x: number, y: number, z: number, w: number, h: number, d: number, c: string) {
-    if (castShadows && y > 0) sun.cast(x, y, z, w, h, d)
+    if (placingFurniture) {
+      y += floorHeight(x, z)
+      sun.cast(x, y, z, w, h, d)
+    }
     const offset = p.length / 3
     color.set(c)
     for (let i = 0; i < vert.count; i++) {
@@ -297,58 +179,6 @@ export function buildOffice(scene: THREE.Scene) {
       box(x + i * 0.12, y + 0.08, z + 0.137, 0.078, 0.03, 0.012, silk)
     }
   }
-  function print(x: number, z: number, night: boolean) {
-    box(x, 3.17, z, 1.61, 1.13, 0.09, walnut)
-    box(x, 3.17, z + 0.06, 1.47, 0.99, 0.061, white)
-    box(x, 3.17, z + 0.1, 1.33, 0.84, 0.029, night ? '#3a6183' : '#ffb28c')
-    const moon = night ? '#fff7bd' : '#ffefba'
-    box(x + 0.26, 3.32, z + 0.13, 0.27, 0.19, 0.03, moon)
-    box(x + 0.26, 3.32, z + 0.13, 0.18, 0.27, 0.03, moon)
-    for (let i = 0; i < 6; i++) {
-      box(
-        x - 0.166,
-        2.917 + 0.082 * i,
-        z + 0.15,
-        0.971 - i * 0.15,
-        0.086,
-        0.025,
-        i < 4 ? (night ? '#5ca5bc' : '#7497ae') : white,
-      )
-      box(
-        x - 0.18,
-        2.823 + i * 0.042,
-        z + 0.18,
-        0.87 - i * 0.076,
-        0.04,
-        0.03,
-        night ? '#356985' : '#629597',
-      )
-      box(
-        x + 0.295,
-        2.8 + i * 0.043,
-        z + 0.205,
-        0.731 - i * 0.081,
-        0.044,
-        0.027,
-        night ? '#274a6b' : '#347082',
-      )
-    }
-    box(x - 0.41, 3.319, z + 0.145, 0.29, 0.058, 0.03, white)
-    box(x - 0.35, 3.366, z + 0.145, 0.12, 0.047, 0.03, white)
-  }
-  function ivy(x: number, y: number, z: number) {
-    for (let strand = 0; strand < 4; strand++) {
-      const xx = x + 0.15 * strand
-      const n = [8, 4, 5, 10][strand]
-      box(xx, y - 0.041 * n, z, 0.036, 0.082 * n, 0.04, '#498657')
-      for (let i = 0; i < n; i++) {
-        const tilt = i % 2 === 0 ? 0.046 : -0.046
-        const c = ['#188061', '#3e9e58', '#7dbd44', '#89cf59'][(i + strand) % 4]
-        box(xx + tilt, y - 0.087 * i, z + 0.032, 0.123, 0.094, 0.087, c)
-        box(xx + tilt * 1.47, y - 0.087 * i - 0.064, z + 0.045, 0.075, 0.052, 0.058, c)
-      }
-    }
-  }
   function shelves(x: number, z: number) {
     box(x, 1.12, z, 3.1, 2.24, 0.62, walnut)
     for (let row = 0; row < 4; row++) {
@@ -371,81 +201,14 @@ export function buildOffice(scene: THREE.Scene) {
     box(x + 0.1, y + 0.1, z, 0.075, 0.085, 0.03, c)
   }
 
-  box(0, -0.23, 0, W + 0.3, 0.45, D + 0.25, walnut)
-  box(0, -0.085, 0, W + 0.38, 0.14, D + 0.34, oak)
-  castShadows = false
-  box(0, 2.06, -halfDepth - 0.12, W + 0.3, 4.12, 0.24, '#ffe8b4')
-  const brick = new THREE.CanvasTexture(wall)
-  brick.colorSpace = THREE.SRGBColorSpace
-  brick.wrapS = THREE.RepeatWrapping
-  brick.repeat.x = W / 4
-  const masonry = new THREE.Mesh(
-    new THREE.PlaneGeometry(W, 4),
-    cutaway(new THREE.MeshBasicMaterial({ map: brick })),
-  )
-  masonry.position.set(0, 2, -halfDepth + 0.01)
-  scene.add(masonry)
-  box(0, 0.32, -halfDepth + 0.05, W, 0.64, 0.16, wood)
-  box(0, 4.12, -halfDepth, W + 0.4, 0.2, 0.4, walnut)
-  function bay(x: number, side: number, wing: boolean) {
-    const panes = wing ? 4 : 6
-    const width = panes * 0.94
-    const window = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, 3.02),
-      cutaway(texture(windowView(side, wing))),
-    )
-    window.position.set(x, 2.23, -halfDepth + 0.03)
-    scene.add(window)
-    box(x, 0.71, -halfDepth + 0.2, width + 0.33, 0.18, 0.53, oak)
-    box(x, 3.79, -halfDepth + 0.2, width + 0.33, 0.18, 0.48, white)
-    box(x, 2.81, -halfDepth + 0.1, width + 0.04, 0.08, 0.12, silk)
-    for (let i = 0; i <= panes; i++) {
-      box(
-        x + (i - panes / 2) * 0.94,
-        2.24,
-        -halfDepth + 0.15,
-        i % 2 ? 0.07 : 0.13,
-        3.02,
-        0.18,
-        white,
-      )
-    }
-  }
-  for (const s of [-1, 1]) {
-    box(s * (halfWidth + 0.1), 0.48, 0, 0.24, 0.96, D, '#ffe6b2')
-    box(s * (halfWidth + 0.1), 1, 0, 0.32, 0.12, D, oak)
-    const x = s * 4.87
-    bay(x, s, false)
-    bay(s * 13.6, s, true)
-    for (const u of [1.93, 7.84, 11.59, 15.62])
-      box(s * u, 2, -halfDepth + 0.2, 0.21, 4, 0.48, walnut)
-    print(s * 9.74 + s * 0.285, -9.918, s === 1)
-    ivy(s * 7.49 - 0.198, 3.9, -9.517)
-    ivy(s * 2.289 - 0.198, 3.9, -9.517)
-    castShadows = true
-    shelves(s * 9.79, -9.71)
-    castShadows = false
-    pot(x + 0.4, 0.8, -9.77, 0.44)
-    pot(x + 0.86, 0.8, -9.77, 0.32, wood)
-  }
-  // Central noticeboard with postcards and a wall clock.
-  box(0, 1.95, -9.89, 2.78, 1.52, 0.26, walnut)
-  box(0, 1.95, -9.74, 2.6, 1.35, 0.045, '#de9961')
-  for (let i = 0; i < 7; i++) {
-    const x = -1.01 + (i % 4) * 0.62 + rand() * 0.12
-    const y = 2.24 - Math.floor(i / 4) * 0.55 + rand() * 0.07
-    box(x, y, -9.7, 0.35, 0.46, 0.02, i % 2 ? white : pick())
-    box(x, y + 0.17, -9.68, 0.05, 0.05, 0.04, '#cf5230')
-    for (let j = 0; j < 3; j++) box(x, y - 0.09 * j, -9.675, 0.21, 0.025, 0.01, '#a3826b')
-  }
-  for (let i = -4; i <= 4; i++) {
-    const w = i === 0 ? 0.98 : Math.sqrt(1 - i * i * 0.05)
-    box(0, 3.34 + i * 0.1, -9.77, w, 0.1, 0.2, ink)
-    if (Math.abs(i) < 4) box(0, 3.34 + i * 0.1, -9.66, w - 0.2, 0.1, 0.035, white)
-  }
-  box(0, 3.48, -9.61, 0.045, 0.3, 0.04, ink)
-  box(0.1, 3.34, -9.61, 0.24, 0.05, 0.04, ink)
-  castShadows = true
+  const floor = buildFloor(sunlit(floorPlan(), sun.shadow), box)
+  scene.add(floor.mesh)
+  flush(scene)
+  const exterior = createExterior()
+  const facades = buildWalls(scene, exterior.glass, { box, flush, pot })
+
+  placingFurniture = true
+  for (const side of [-1, 1]) shelves(side * 9.79, -9.71)
   box(0, 0.44, -9.52, 3, 0.88, 0.74, wood)
   box(0, 0.88, -9.52, 3.1, 0.12, 0.88, oak)
   for (const i of [-1, 0, 1]) {
@@ -714,23 +477,23 @@ export function buildOffice(scene: THREE.Scene) {
     box(-13.6 + i * 0.035, 0.618 + i * 0.088, -6.81, 0.47, 0.048, 0.012, white)
   }
 
-  // Cut-away front wall and threshold.
-  for (const side of [-1, 1]) {
-    box((side * (halfWidth + 1.825)) / 2, 0.3, halfDepth, halfWidth - 1.825, 0.6, 0.22, wood)
-    box((side * (halfWidth + 1.825)) / 2, 0.62, halfDepth, halfWidth - 1.825, 0.095, 0.28, oak)
-    box(side * 1.79, 0.615, halfDepth, 0.3, 1.24, 0.33, walnut)
-    box(side * 1.79, 1.23, halfDepth, 0.355, 0.1, 0.4, oak)
-  }
-  box(0, 0.021, halfDepth, 3.39, 0.042, 0.34, white)
+  flush(scene, sunlit(new THREE.MeshBasicMaterial({ vertexColors: true }), sun.shadow, true))
+  cube.dispose()
 
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
-  geometry.setIndex(index)
-  scene.add(
-    new THREE.Mesh(
-      geometry,
-      cutaway(new THREE.MeshBasicMaterial({ vertexColors: true }), sun.shadow),
-    ),
-  )
+  return {
+    floor,
+    update(
+      renderer: THREE.WebGLRenderer,
+      camera: THREE.PerspectiveCamera,
+      player: { x: number; z: number },
+      distance: number,
+    ) {
+      eye.copy(camera.position)
+      hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
+      for (const { group, wall } of facades) group.visible = wallVisible(wall, eye)
+      exterior.render(renderer, camera, distance)
+    },
+    invalidateExterior: exterior.invalidate,
+    dispose: exterior.dispose,
+  }
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { drawAvatar } from './avatar'
-import { buildOffice, updateOcclusion } from './environment'
-import { canWalk, halfWidth, halfDepth } from './layout'
+import { buildOffice } from './environment'
+import { canWalk, floorHeight, halfWidth, halfDepth } from './layout'
 import { defaultSettings, type Player, type Position, type Settings } from './types'
 
 const controls = new Set([
@@ -70,6 +70,37 @@ function route(start: Point, end: Point): Point[] {
   return []
 }
 
+// Clamp a copy of the walkable surface to a small patch under the feet.
+// This splits the ring and shadow across treads even at inside corners.
+function groundMarker(floor: THREE.BufferGeometry, mine: boolean) {
+  const marker = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { mine: { value: mine } },
+    vertexShader: `
+      varying vec2 delta;
+      void main(){
+        vec3 foot = modelMatrix[3].xyz;
+        delta = clamp(position.xz - foot.xz, -.68, .68);
+        vec3 local = vec3(delta.x,position.y - foot.y + .018,delta.y);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(local,1.);
+      }`,
+    fragmentShader: `
+      varying vec2 delta;
+      uniform bool mine;
+      void main() {
+        float radius = length(delta);
+        float shadow = length(delta / vec2(.50,.36));
+        float aa = min(.04, fwidth(radius)*.5);
+        float ring = 1. - smoothstep(.04-aa,.04+aa,abs(radius-.61));
+        gl_FragColor = vec4(.059,.018,.04,.31*(1.-smoothstep(.86,1.,shadow)));
+        if (mine && ring > 0.) gl_FragColor = vec4(.017,.708,1.,ring);
+        #include <colorspace_fragment>
+      }`,
+  })
+  return new THREE.Mesh(floor.clone(), marker)
+}
+
 class Character {
   readonly label = document.createElement('button')
   readonly status = document.createElement('span')
@@ -88,36 +119,15 @@ class Character {
   constructor(
     public player: Player,
     readonly mine: boolean,
+    floor: THREE.BufferGeometry,
     host: HTMLElement,
     select: (id: string) => void,
   ) {
-    this.group.position.set(player.x, 0, player.z)
+    this.group.position.set(player.x, floorHeight(player.x, player.z), player.z)
     this.sprite.position.y = 0.84
-    this.group.add(this.sprite)
-    const shade = new THREE.Mesh(
-      new THREE.CircleGeometry(0.5, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0x452438,
-        opacity: 0.3,
-        transparent: true,
-        depthWrite: false,
-      }),
-    )
-    shade.rotation.x = -Math.PI / 2
-    shade.position.y = 0.018
-    shade.scale.y = 0.72
-    this.group.add(shade)
-    if (mine) {
-      // Keep the local sprite on top if two people share an exact spawn point.
-      this.sprite.renderOrder = 1
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.57, 0.65, 40),
-        new THREE.MeshBasicMaterial({ color: 0x23dbff }),
-      )
-      ring.rotation.x = -Math.PI / 2
-      ring.position.y = 0.022
-      this.group.add(ring)
-    }
+    this.group.add(this.sprite, groundMarker(floor, mine))
+    // Keep the local sprite on top if two people share an exact spawn point.
+    if (mine) this.sprite.renderOrder = 1
     this.label.type = 'button'
     this.label.className = mine ? 'nameplate self' : 'nameplate'
     this.label.append(this.status, document.createTextNode(''))
@@ -166,6 +176,7 @@ class Character {
     const t = this.mine || !moving ? 1 : 1 - Math.exp(-19 * dt)
     pos.x = lerp(pos.x, p.x, t)
     pos.z = lerp(pos.z, p.z, t)
+    pos.y = floorHeight(pos.x, pos.z)
     // Keep the sprite upright in world space. Compensate foreshortening
     // at high viewing angles so facial features stay legible.
     this.sprite.rotation.y = yaw
@@ -210,6 +221,7 @@ class Character {
 export class OfficeView {
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true })
   private readonly scene = new THREE.Scene()
+  private readonly office = buildOffice(this.scene)
   private readonly camera = new THREE.PerspectiveCamera(22, 1, 0.1, 110)
   private readonly target = new THREE.Vector3()
   private readonly characters = new Map<string, Character>()
@@ -252,8 +264,7 @@ export class OfficeView {
     this.yaw = settings.yaw
     this.pitch = settings.pitch
     this.distance = settings.distance
-    this.target.set(self.x, 0.75, self.z)
-    buildOffice(this.scene)
+    this.target.set(self.x, floorHeight(self.x, self.z) + 0.75, self.z)
     const canvas = this.renderer.domElement
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;cursor:grab'
     canvas.setAttribute('aria-label', 'オフィスのフロア')
@@ -276,7 +287,13 @@ export class OfficeView {
       const c = this.characters.get(p.id)
       if (c) c.sync(p)
       else {
-        const member = new Character(p, p.id === this.self.id, this.host, this.onSelect)
+        const member = new Character(
+          p,
+          p.id === this.self.id,
+          this.office.floor.mesh.geometry,
+          this.host,
+          this.onSelect,
+        )
         this.characters.set(p.id, member)
         this.scene.add(member.group)
       }
@@ -383,7 +400,14 @@ export class OfficeView {
       },
       { signal },
     )
-    canvas.addEventListener('webglcontextrestored', () => this.refresh(), { signal })
+    canvas.addEventListener(
+      'webglcontextrestored',
+      () => {
+        this.office.invalidateExterior()
+        this.refresh()
+      },
+      { signal },
+    )
     canvas.addEventListener(
       'wheel',
       (e) => {
@@ -439,10 +463,7 @@ export class OfficeView {
       this.onSelect(people.find((c) => c.sprite === hit.object)!.player.id)
       return
     }
-    const goal = this.ray.ray.intersectPlane(
-      new THREE.Plane(new THREE.Vector3(0, 1, 0)),
-      new THREE.Vector3(),
-    )
+    const goal = this.office.floor.pick(this.ray.ray)
     if (goal) {
       this.waypoints = route(this.self, goal)
       this.invalidate()
@@ -500,6 +521,8 @@ export class OfficeView {
     this.yaw = angle(approach(this.yaw, this.yaw + angle(yaw - this.yaw)))
     this.pitch = approach(this.pitch, pitch)
     this.distance = approach(this.distance, distance)
+    const y = floorHeight(x, z) + 0.75
+    this.target.y = approach(this.target.y, y)
     this.target.x = approach(this.target.x, x)
     this.target.z = approach(this.target.z, z)
     const elevation = degToRad(this.pitch)
@@ -511,9 +534,9 @@ export class OfficeView {
     )
     this.camera.lookAt(this.target)
     this.camera.updateMatrixWorld()
-    updateOcclusion(this.camera, x, z)
     return (
       this.target.x !== x ||
+      this.target.y !== y ||
       this.target.z !== z ||
       this.pitch !== pitch ||
       this.distance !== distance ||
@@ -529,7 +552,7 @@ export class OfficeView {
     // Place self first, then move overlapping labels upwards in rows.
     for (const c of this.characters.values()) {
       projected.copy(c.group.position)
-      projected.y = c.sprite.scale.y * 1.69
+      projected.y += c.sprite.scale.y * 1.69
       projected.project(this.camera)
       const x = Math.round(((1 + projected.x) * width) / 2)
       let y = Math.round(((1 - projected.y) * height) / 2) - 4
@@ -586,6 +609,7 @@ export class OfficeView {
       if (c.draw(this.yaw, degToRad(this.pitch), dt)) moving = true
     }
     this.labels()
+    this.office.update(this.renderer, this.camera, this.self, this.distance)
     this.renderer.render(this.scene, this.camera)
     // Stop completely when idle. Only count consecutive moving frames when
     // adapting resolution, never user think time or a background tab.
@@ -626,7 +650,7 @@ export class OfficeView {
         }
       }
     })
-    if (this.scene.background instanceof THREE.Texture) this.scene.background.dispose()
+    this.office.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
   }

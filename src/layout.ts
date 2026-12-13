@@ -1,6 +1,20 @@
 /** Metres. The positive Z axis points towards the entrance. */
 export const halfWidth = 16
 export const halfDepth = 10
+// Each tread wraps around the back and sides of the central aisle.
+export const stepRise = 0.18
+export const steps = [
+  { halfSpan: 6.76, rear: -1.04 },
+  { halfSpan: 7.1, rear: -1.51 },
+  { halfSpan: 7.44, rear: -1.98 },
+]
+export const upperLevel = steps.length * stepRise
+
+export function floorHeight(x: number, z: number) {
+  const level = steps.findIndex(({ halfSpan, rear }) => Math.abs(x) < halfSpan && z > rear)
+  return level === -1 ? upperLevel : level * stepRise
+}
+
 export const entrance = { x: 0, z: halfDepth - 1.4 }
 export const spawn = { x: 0, z: 1 }
 export const coworkers = [
@@ -21,8 +35,8 @@ export const plants = [
   [7.75, -8.85],
   [-1.6, -8.9],
   [1.6, -8.9],
-  [-6.9, 3.7],
-  [6.9, 3.7],
+  [-6.12, 3.03],
+  [6.12, 3.03],
   [-2.2, 8.95],
   [2.2, 8.95],
   [-10.8, -2.15],
@@ -70,4 +84,21 @@ export function canWalk(x: number, z: number) {
       ([mx, mz, w, d]) => Math.abs(x - mx) < w / 2 + radius && Math.abs(z - mz) < d / 2 + radius,
     )
   )
+}
+
+// Wall centres, with local +Z facing the room.
+export const walls = [
+  { name: 'north', x: 0, z: -halfDepth, yaw: 0, width: halfWidth * 2 },
+  { name: 'south', x: 0, z: halfDepth, yaw: Math.PI, width: halfWidth * 2 },
+  { name: 'west', x: -halfWidth, z: 0, yaw: Math.PI / 2, width: halfDepth * 2 },
+  { name: 'east', x: halfWidth, z: 0, yaw: -Math.PI / 2, width: halfDepth * 2 },
+] as const
+
+export type Wall = (typeof walls)[number]
+
+export function wallVisible(wall: Wall, eye: { x: number; z: number }) {
+  // Cull the whole assembly once the eye crosses the inside edge of its sill.
+  return wall.x
+    ? (wall.x - eye.x) * Math.sign(wall.x) > 0.46
+    : (wall.z - eye.z) * Math.sign(wall.z) > 0.46
 }

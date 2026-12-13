@@ -1,5 +1,19 @@
 import { expect, test } from 'bun:test'
-import { canWalk, coworkers, entrance, halfDepth, halfWidth, islands, spawn } from '../src/layout'
+import {
+  canWalk,
+  coworkers,
+  entrance,
+  halfDepth,
+  halfWidth,
+  islands,
+  spawn,
+  floorHeight,
+  steps,
+  stepRise,
+  upperLevel,
+  walls,
+  wallVisible,
+} from '../src/layout'
 
 test('32 × 20 m のフロアに収まり、入口と初期位置に立てる', () => {
   expect([halfWidth * 2, halfDepth * 2]).toEqual([32, 20])
@@ -67,4 +81,51 @@ test('初期位置から全方向の外周、入口、ラウンジとカフェ�
     }
     expect(open, `Isolated floor at (${x}, ${z})`).toBe(false)
   }
+})
+
+test('中央から奥と両側に三段で上がり、角でも高さは重複しない', () => {
+  expect(floorHeight(spawn.x, spawn.z)).toBe(0)
+  expect(floorHeight(entrance.x, entrance.z)).toBe(0)
+  expect(upperLevel).toBeCloseTo(0.54)
+  for (const [i, { halfSpan, rear }] of steps.entries()) {
+    expect(canWalk(0, rear)).toBe(true)
+    expect(floorHeight(0, rear + 0.01)).toBeCloseTo(i * stepRise)
+    expect(floorHeight(0, rear)).toBeCloseTo((i + 1) * stepRise)
+    for (const s of [-1, 1]) {
+      expect(canWalk(s * halfSpan, 1)).toBe(true)
+      expect(floorHeight(s * (halfSpan - 0.01), 1)).toBeCloseTo(i * stepRise)
+      expect(floorHeight(s * halfSpan, 1)).toBeCloseTo((i + 1) * stepRise)
+      expect(floorHeight(s * halfSpan, rear)).toBeCloseTo((i + 1) * stepRise)
+    }
+  }
+  for (const { x, z, width } of islands) {
+    for (const s of [-1, 1])
+      for (const end of [-1, 1]) {
+        expect(floorHeight(x + (s * width) / 2, z + end * 1.775)).toBe(floorHeight(x, z))
+      }
+  }
+})
+
+test('カメラを45度ずつ回すと視線の手前にある一面または二面だけを隠す', () => {
+  const hidden = (x: number, z: number) =>
+    walls.filter((wall) => !wallVisible(wall, { x, z })).map((wall) => wall.name)
+  const radius = 27 * Math.cos(Math.PI / 12)
+  const expected = [
+    ['south'],
+    ['south', 'east'],
+    ['east'],
+    ['north', 'east'],
+    ['north'],
+    ['north', 'west'],
+    ['west'],
+    ['south', 'west'],
+  ]
+  expected.forEach((names, i) => {
+    const yaw = (i * Math.PI) / 4
+    expect(hidden(spawn.x + radius * Math.sin(yaw), spawn.z + radius * Math.cos(yaw))).toEqual(
+      names,
+    )
+  })
+  expect(hidden(0, 0)).toEqual([])
+  expect(hidden(halfWidth - 0.2, -halfDepth + 0.1)).toEqual(['north', 'east'])
 })

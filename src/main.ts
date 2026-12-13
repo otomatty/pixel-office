@@ -1,4 +1,3 @@
-import { drawSky } from './sky'
 import '@fontsource/pixelify-sans/latin-700.css'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
@@ -768,10 +767,6 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload()
 })
-const sky = drawSky()
-sky.id = 'sky'
-sky.setAttribute('aria-hidden', 'true')
-document.body.prepend(sky)
 welcome('接続中…', '')
 start().catch((err) => {
   console.error(err)
