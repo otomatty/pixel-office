@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { generator } from './canvas'
 import { halfDepth, halfWidth, sconces, upperLevel } from './layout'
 
 // Local civil time, with a fixed sunrise and sunset for the virtual office.
@@ -22,47 +23,192 @@ export function lightAt(minutes: number) {
   }
 }
 
+// Project a world point back to the glazing. Both the volume and the
+// surfaces use these openings, including the dividers in each window.
+export const windowTransmission = `
+  float windowLight(vec3 p, vec2 slope) {
+    float rise = (p.z + ${halfDepth}.) / slope.y;
+    float y = p.y + rise - ${upperLevel};
+    float x = abs(p.x - slope.x*rise);
+    float wing = step(9.5,x);
+    float offset = abs(x - mix(4.87,13.6,wing));
+    float width = mix(2.82,1.88,wing);
+    float edge = min(width-offset,min(y-.8,3.72-y));
+    float frame = min(abs(mod(offset+.47,.94)-.47),abs(y-2.81));
+    return smoothstep(-.07,.07,edge)*smoothstep(.022,.105,frame);
+  }
+`
+
 const span = halfWidth * 2 + 12
 const resolution = 1792
+
+function shadowLayer() {
+  const target = new THREE.WebGLRenderTarget(resolution, resolution, {
+    format: THREE.RedFormat,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+  })
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color(0)
+  return { scene, target, dirty: true }
+}
+
+function shadowMaterial(slope: THREE.Vector2, actor: boolean) {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { slope: { value: slope }, pose: { value: null } },
+    vertexShader: `
+      uniform vec2 slope;
+      varying float height;
+      varying vec2 silhouetteUv;
+      void main() {
+        vec3 p = (modelMatrix * vec4(position, 1.)).xyz;
+        height = p.y / 5.;
+        silhouetteUv = uv;
+        gl_Position = vec4((p.xz + slope * p.y) / ${span / 2}., -height, 1.);
+      }`,
+    fragmentShader: `
+      varying float height;
+      varying vec2 silhouetteUv;
+      uniform sampler2D pose;
+      void main() {
+        ${actor ? 'if(texture2D(pose, silhouetteUv).a < .45) discard;' : ''}
+        gl_FragColor = vec4(height,0.,0.,1.);
+      }`,
+  })
+}
+
+// The two alpha samples pick out opposite contours, including the gaps
+// between walking limbs. Leave the painted facial features intact.
+function lightSprite(
+  material: THREE.MeshBasicMaterial,
+  slope: THREE.Vector2,
+  daylight: THREE.Vector3,
+) {
+  material.customProgramCacheKey = () => 'lit-sprite'
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.slope = { value: slope }
+    shader.uniforms.daylight = { value: daylight }
+    shader.vertexShader =
+      'uniform vec2 slope; varying vec2 rimOffset;\n' +
+      shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `
+        #include <project_vertex>
+        vec3 light = normalize(vec3(-slope.x,1.,-slope.y));
+        rimOffset = vec2(dot(light,modelMatrix[0].xyz),light.y) * vec2(.022,.017);
+      `,
+      )
+    shader.fragmentShader =
+      'uniform vec3 daylight; varying vec2 rimOffset;\n' +
+      shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `
+        float rim = 1. - texture2D(map,vMapUv + rimOffset).a;
+        float shade = 1. - texture2D(map,vMapUv - rimOffset*1.6).a;
+        outgoingLight *= 1. - shade * vec3(.32,.23,.14);
+        vec3 tint = mix(vec3(1.,.84,.52),vec3(1.,.51,.16),daylight.z);
+        outgoingLight += rim * tint * (.09 + .34 * daylight.y) * (.36 + .64*vMapUv.y);
+        #include <opaque_fragment>
+      `,
+      )
+  }
+}
+
+// Dust stays in world space. Moving through the room changes the parallax,
+// while idle tabs never have to schedule an extra animation frame.
+function litDust(slope: THREE.Vector2, daylight: THREE.Vector3) {
+  const rand = generator()
+  const points = []
+  for (let i = 0; i < 650; i++) {
+    points.push((rand() * 2 - 1) * halfWidth, upperLevel + rand() * 3.5, rand() * 9 - halfDepth)
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { slope: { value: slope }, daylight: { value: daylight } },
+    vertexShader: `
+      ${windowTransmission}
+      uniform vec2 slope;
+      uniform vec3 daylight;
+      varying float glint;
+      void main() {
+        vec4 view = modelViewMatrix * vec4(position,1.);
+        gl_Position = projectionMatrix * view;
+        gl_PointSize = clamp(85. / -view.z,1.,5.);
+        glint = daylight.y * windowLight(position,slope) * (.25+.23*sin(43.*position.x));
+      }`,
+    fragmentShader: `
+      varying float glint;
+      void main() {
+        float falloff = 1.-smoothstep(.06,.5,length(gl_PointCoord-.5));
+        gl_FragColor = vec4(1.,.84,.46,falloff*glint);
+      }`,
+  })
+  return new THREE.Points(geometry, material)
+}
 
 export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture: THREE.Mesh) {
   const hero = new THREE.Vector3()
   const slope = new THREE.Vector2()
   const daylight = new THREE.Vector3()
   const avatarTint = new THREE.Color()
-  // Render the highest caster along each light ray. Reuse the furniture
-  // geometry and keep the result until the light changes, even while moving.
-  const shadow = new THREE.WebGLRenderTarget(resolution, resolution, {
-    format: THREE.RedFormat,
-    minFilter: THREE.NearestFilter,
-    magFilter: THREE.NearestFilter,
-  })
-  const casters = new THREE.Scene()
-  casters.background = new THREE.Color(0)
-  const stamp = new THREE.ShaderMaterial({
-    side: THREE.DoubleSide,
-    uniforms: { slope: { value: slope } },
-    vertexShader: `
-      uniform vec2 slope;
-      varying float height;
-      void main() {
-        height = position.y / 5.;
-        gl_Position = vec4((position.xz + slope * position.y) / ${span / 2}., -height, 1.);
-      }`,
-    fragmentShader: `
-      varying float height;
-      void main() { gl_FragColor = vec4(height,0.,0.,1.); }`,
-  })
+  const dust = litDust(slope, daylight)
+  scene.add(dust)
+  // Project the silhouettes separately. Walking changes a few quads, not the
+  // thousands of static surfaces in the furniture map.
+  const objects = shadowLayer()
+  const actors = shadowLayer()
+  const stamp = shadowMaterial(slope, false)
   const caster = new THREE.Mesh(furniture.geometry, stamp)
   caster.frustumCulled = false
-  casters.add(caster)
-  let dirty = true
+  objects.scene.add(caster)
+
+  function attachActor(sprite: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>) {
+    const material = shadowMaterial(slope, true)
+    const silhouette = new THREE.Mesh(sprite.geometry, material)
+    silhouette.frustumCulled = false
+    actors.scene.add(silhouette)
+    lightSprite(sprite.material, slope, daylight)
+
+    // The caster always faces along the light axis. Its dimensions are
+    // independent of the extra screen-space height used for steep cameras.
+    function update(feet: THREE.Vector3, pose: THREE.Texture) {
+      const yaw = Math.atan2(slope.x, slope.y)
+      const pos = silhouette.position
+      const y = feet.y + 0.84
+      if (
+        pos.x === feet.x &&
+        pos.y === y &&
+        pos.z === feet.z &&
+        silhouette.rotation.y === yaw &&
+        material.uniforms.pose.value === pose
+      )
+        return
+      pos.set(feet.x, y, feet.z)
+      silhouette.rotation.y = yaw
+      material.uniforms.pose.value = pose
+      actors.dirty = true
+    }
+    function dispose() {
+      silhouette.removeFromParent()
+      material.dispose()
+      actors.dirty = true
+    }
+    return { update, dispose }
+  }
+
   function renderShadow(renderer: THREE.WebGLRenderer, camera: THREE.Camera) {
-    if (!dirty) return
-    renderer.setRenderTarget(shadow)
-    renderer.render(casters, camera)
-    renderer.setRenderTarget(null)
-    dirty = false
+    for (const layer of [objects, actors]) {
+      if (!layer.dirty) continue
+      renderer.setRenderTarget(layer.target)
+      renderer.render(layer.scene, camera)
+      renderer.setRenderTarget(null)
+      layer.dirty = false
+    }
   }
 
   function illuminate(material: THREE.Material, cutaway: boolean, receiver: boolean) {
@@ -70,7 +216,8 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
       cutaway ? 'furniture' : receiver ? 'floor' : 'architecture'
     material.onBeforeCompile = (shader) => {
       shader.uniforms.hero = { value: hero }
-      shader.uniforms.officeShadow = { value: shadow.texture }
+      shader.uniforms.officeShadow = { value: objects.target.texture }
+      shader.uniforms.actorShadow = { value: actors.target.texture }
       shader.uniforms.slope = { value: slope }
       shader.uniforms.daylight = { value: daylight }
       shader.vertexShader =
@@ -84,7 +231,8 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
         varying vec3 worldPos;
         uniform vec3 hero, daylight;
         uniform vec2 slope;
-        uniform sampler2D officeShadow;
+        uniform sampler2D officeShadow, actorShadow;
+        ${windowTransmission}
       ` + shader.fragmentShader
       if (cutaway)
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -125,21 +273,12 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
         vec2 uvShadow = (worldPos.xz + slope*worldPos.y) / ${span}. + .5;
         for(int i = 0; i<4; i++) {
           vec2 shift = vec2(i%2,i/2)-.5;
-          float caster = texture2D(officeShadow, uvShadow + shift * 1.45 / ${resolution}.).r * 5.;
+          vec2 tap = uvShadow + shift * 1.45 / ${resolution}.;
+          float caster = max(texture2D(officeShadow,tap).r, texture2D(actorShadow,tap).r) * 5.;
           shade += .25 * smoothstep(.035,.105,caster-worldPos.y);
         }
 
-        // Trace towards the rear wall. Its two pairs of windows, including
-        // mullions and transoms, limit the direct sunlight on each surface.
-        float rise = (worldPos.z + ${halfDepth}.) / slope.y;
-        float y = worldPos.y + rise - ${upperLevel};
-        float x = abs(worldPos.x - slope.x*rise);
-        float wing = step(9.5,x);
-        float offset = abs(x - mix(4.87,13.6,wing));
-        float width = mix(2.82,1.88,wing);
-        float edge = min(width-offset,min(y-.8,3.72-y));
-        float frame = min(abs(mod(offset+.47,.94)-.47),abs(y-2.81));
-        float beam = smoothstep(-.07,.07,edge)*smoothstep(.022,.105,frame);
+        float beam = windowLight(worldPos,slope);
         direct = sun * beam * mix(vec3(.53,.46,.30), vec3(.98,.42,.09),warmth);
         `
             : `
@@ -167,17 +306,22 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
   function setLight(light: ReturnType<typeof lightAt>) {
     const { day, sun, warmth, dx, dz } = light
     daylight.set(day, sun, warmth)
+    dust.visible = sun > 0
     slope.set(dx, dz)
     avatarTint.setRGB(
       0.87 + 0.13 * day,
       0.83 + 0.17 * day - 0.1 * warmth,
       0.93 + 0.07 * day - 0.18 * warmth,
     )
-    dirty = true
+    objects.dirty = actors.dirty = true
   }
   function dispose() {
+    dust.removeFromParent()
+    dust.geometry.dispose()
+    dust.material.dispose()
     stamp.dispose()
-    shadow.dispose()
+    objects.target.dispose()
+    actors.target.dispose()
   }
-  return { hero, avatarTint, setLight, renderShadow, dispose }
+  return { hero, avatarTint, slope, daylight, attachActor, setLight, renderShadow, dispose }
 }

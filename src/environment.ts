@@ -393,7 +393,7 @@ export function buildOffice(scene: THREE.Scene) {
 
   return {
     floor,
-    avatarTint: lighting.avatarTint,
+    lighting,
     setTime(minutes: number) {
       const light = lightAt(minutes)
       setClock(minutes)

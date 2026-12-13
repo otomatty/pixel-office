@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { lightAt } from '../src/lighting'
+import * as THREE from 'three'
+import { createLighting, lightAt } from '../src/lighting'
 
 test('朝と夕方は影が逆方向に伸び、正午は短くなる', () => {
   const morning = lightAt(7 * 60)
@@ -42,4 +43,52 @@ test('1日を通して投影方向と光量は連続し、ゼロ除算が起き�
     expect(Math.abs(light.dz - previous.dz)).toBeLessThan(0.1)
     previous = light
   }
+})
+
+test('カメラの回転では影を描き直さず、歩行・段差・退出で人物の影だけを更新する', () => {
+  const light = createLighting(new THREE.Scene(), new THREE.Mesh(), new THREE.Mesh())
+  const camera = new THREE.PerspectiveCamera()
+  const sprite = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 1.7), new THREE.MeshBasicMaterial())
+  const actor = light.attachActor(sprite)
+  const rendered: THREE.Scene[] = []
+  const renderer = {
+    setRenderTarget() {},
+    render(scene: THREE.Scene) {
+      rendered.push(scene)
+    },
+  } as unknown as THREE.WebGLRenderer
+  const feet = new THREE.Vector3()
+  const idle = new THREE.Texture()
+  const step = new THREE.Texture()
+  const draw = (pose: THREE.Texture) => {
+    rendered.length = 0
+    actor.update(feet, pose)
+    light.renderShadow(renderer, camera)
+    return rendered.length
+  }
+  light.setLight(lightAt(7 * 60))
+  expect(draw(idle)).toBe(2)
+  const actors = rendered[1]
+  const caster = actors.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>
+  expect(caster.rotation.y).toBeLessThan(0)
+  camera.rotation.y = sprite.rotation.y = Math.PI / 2
+  sprite.scale.y = 1.55
+  expect(draw(idle)).toBe(0)
+  expect(caster.scale.y).toBe(1)
+  expect(draw(step)).toBe(1)
+  expect(rendered[0]).toBe(actors)
+  expect(caster.material.uniforms.pose.value).toBe(step)
+  feet.y = 0.54
+  expect(draw(step)).toBe(1)
+  expect(caster.position.y).toBeCloseTo(1.38)
+  light.setLight(lightAt(17 * 60))
+  expect(draw(step)).toBe(2)
+  expect(caster.rotation.y).toBeGreaterThan(0)
+  rendered.length = 0
+  actor.dispose()
+  light.renderShadow(renderer, camera)
+  expect(rendered.length).toBe(1)
+  expect(rendered[0]).toBe(actors)
+  expect(actors.children).toHaveLength(0)
+  light.dispose()
 })

@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import { drawAvatar } from './avatar'
+import { createLens } from './lens'
 import { buildOffice } from './environment'
+import type { createLighting } from './lighting'
 import { canWalk, floorHeight, halfWidth, halfDepth } from './layout'
 import { defaultSettings, type Player, type Position, type Settings } from './types'
 
@@ -23,6 +25,10 @@ const step = Math.PI / 4
 const angle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 const { clamp, lerp, degToRad } = THREE.MathUtils
 type Point = { x: number; z: number }
+type Lighting = ReturnType<typeof createLighting>
+type Direction = 0 | 1 | 2 | 3
+const poseDirection = (orientation: number, yaw: number) =>
+  ((Math.round(angle(orientation - yaw) / (2 * step)) + 4) % 4) as Direction
 
 // The keyboard and point-and-click routes share the same padded collision map.
 // Sample short segments too, so a low frame rate can't skip through a desk.
@@ -90,10 +96,10 @@ function groundMarker(floor: THREE.BufferGeometry, mine: boolean) {
       uniform bool mine;
       void main() {
         float radius = length(delta);
-        float shadow = length(delta / vec2(.50,.36));
+        float shadow = length(delta / vec2(.39,.245));
         float aa = min(.04, fwidth(radius)*.5);
         float ring = 1. - smoothstep(.04-aa,.04+aa,abs(radius-.61));
-        gl_FragColor = vec4(.059,.018,.04,.31*(1.-smoothstep(.86,1.,shadow)));
+        gl_FragColor = vec4(.059,.018,.04,.34*(1.-smoothstep(.30,1.,shadow)));
         if (mine && ring > 0.) gl_FragColor = vec4(.017,.708,1.,ring);
         #include <colorspace_fragment>
       }`,
@@ -114,17 +120,19 @@ class Character {
   private appearance = ''
   private timer?: number
   private gait = 0
-  private facing = -1
+  private readonly shadow: ReturnType<Lighting['attachActor']>
 
   constructor(
     public player: Player,
     readonly mine: boolean,
     floor: THREE.BufferGeometry,
+    private readonly lighting: Lighting,
     host: HTMLElement,
     select: (id: string) => void,
   ) {
     this.group.position.set(player.x, floorHeight(player.x, player.z), player.z)
     this.sprite.position.y = 0.84
+    this.shadow = lighting.attachActor(this.sprite)
     this.group.add(this.sprite, groundMarker(floor, mine))
     // Keep the local sprite on top if two people share an exact spawn point.
     if (mine) this.sprite.renderOrder = 1
@@ -182,31 +190,44 @@ class Character {
     this.sprite.rotation.y = yaw
     this.sprite.scale.y = Math.min(1.55, 1 / Math.cos(pitch))
     this.sprite.position.y = 0.84 * this.sprite.scale.y
-    const direction = ((Math.round(angle(p.dir - yaw) / (2 * step)) + 4) % 4) as 0 | 1 | 2 | 3
+    const { slope, avatarTint } = this.lighting
+    const direction = poseDirection(p.dir, yaw)
+    const casting = poseDirection(p.dir, Math.atan2(slope.x, slope.y))
     this.gait = moving ? this.gait + d * t : 0
     const frame = Math.floor(this.gait / 0.32) % 4
-    // Keep at most four native-resolution poses per person, all in the current direction.
-    if (direction !== this.facing) {
-      this.clearTextures()
-      this.facing = direction
+    // Share pose textures when the camera and light see the same side.
+    for (const [key, map] of this.textures) {
+      const facing = Math.floor(key / 4)
+      if (facing !== direction && facing !== casting) {
+        map.dispose()
+        this.textures.delete(key)
+      }
     }
-    let texture = this.textures.get(frame)
+    this.sprite.material.color.copy(avatarTint)
+    this.sprite.material.map = this.pose(direction, frame)
+    this.shadow.update(pos, this.pose(casting, frame))
+    return moving
+  }
+
+  private pose(direction: Direction, frame: number) {
+    const key = direction * 4 + frame
+    let texture = this.textures.get(key)
     if (!texture) {
-      texture = new THREE.CanvasTexture(drawAvatar(p.avatar, direction, frame))
+      texture = new THREE.CanvasTexture(drawAvatar(this.player.avatar, direction, frame))
       texture.colorSpace = THREE.SRGBColorSpace
       texture.minFilter = THREE.LinearMipmapLinearFilter
       texture.magFilter = THREE.NearestFilter
       texture.generateMipmaps = true
-      this.textures.set(frame, texture)
+      this.textures.set(key, texture)
     }
-    if (this.sprite.material.map !== texture) this.sprite.material.map = texture
-    return moving
+    return texture
   }
 
   destroy() {
     clearTimeout(this.timer)
     this.label.remove()
     this.reaction.remove()
+    this.shadow.dispose()
     this.group.removeFromParent()
     this.group.traverse((part) => {
       if (part instanceof THREE.Mesh) {
@@ -219,9 +240,10 @@ class Character {
 }
 
 export class OfficeView {
-  private readonly renderer = new THREE.WebGLRenderer({ antialias: true })
+  private readonly renderer = new THREE.WebGLRenderer()
   private readonly scene = new THREE.Scene()
   private readonly office = buildOffice(this.scene)
+  private readonly lens = createLens(this.office.lighting)
   private readonly camera = new THREE.PerspectiveCamera(22, 1, 0.1, 110)
   private readonly target = new THREE.Vector3()
   private readonly characters = new Map<string, Character>()
@@ -293,6 +315,7 @@ export class OfficeView {
           p,
           p.id === this.self.id,
           this.office.floor.mesh.geometry,
+          this.office.lighting,
           this.host,
           this.onSelect,
         )
@@ -318,7 +341,9 @@ export class OfficeView {
       high: Math.min(2, Math.max(1.5, devicePixelRatio)),
       auto: this.autoScale,
     }
-    this.renderer.setDrawingBufferSize(w, h, scale[this.settings.quality])
+    // Bound the full-resolution color and depth textures on large displays.
+    const maxScale = Math.sqrt((3840 * 2160) / (w * h))
+    this.renderer.setDrawingBufferSize(w, h, Math.min(scale[this.settings.quality], maxScale))
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
     this.invalidate()
@@ -620,12 +645,11 @@ export class OfficeView {
     this.walk(dt)
     let moving = this.positionCamera(dt)
     for (const c of this.characters.values()) {
-      c.sprite.material.color.copy(this.office.avatarTint)
       if (c.draw(this.yaw, degToRad(this.pitch), dt)) moving = true
     }
     this.labels()
     this.office.update(this.renderer, this.camera, this.self, this.distance)
-    this.renderer.render(this.scene, this.camera)
+    this.lens.render(this.renderer, this.scene, this.camera)
     // Stop completely when idle. Only count consecutive moving frames when
     // adapting resolution, never user think time or a background tab.
     if (moving || this.keys.size || this.waypoints.length || this.pending) {
@@ -666,6 +690,7 @@ export class OfficeView {
         }
       }
     })
+    this.lens.dispose()
     this.office.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
