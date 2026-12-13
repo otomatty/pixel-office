@@ -76,7 +76,18 @@ export function buildWalls(
       }
     }
   }
-  function noticeboard() {
+  function hand(length: number, width: number) {
+    const part = new THREE.Mesh(
+      new THREE.BoxGeometry(width, length, 0.025).translate(0, length / 2, 0),
+      new THREE.MeshBasicMaterial({ color: ink }),
+    )
+    part.position.set(0, 3.34, 0.39)
+    return part
+  }
+  const minuteHand = hand(0.32, 0.045)
+  const hourHand = hand(0.22, 0.06)
+
+  function noticeboard(group: THREE.Group) {
     // Central noticeboard with postcards and a wall clock.
     box(0, 1.95, 0.11, 2.78, 1.52, 0.26, walnut)
     box(0, 1.95, 0.26, 2.6, 1.35, 0.045, '#de9961')
@@ -92,8 +103,8 @@ export function buildWalls(
       box(0, 3.34 + i * 0.1, 0.23, w, 0.1, 0.2, ink)
       if (Math.abs(i) < 4) box(0, 3.34 + i * 0.1, 0.34, w - 0.2, 0.1, 0.035, white)
     }
-    box(0, 3.48, 0.39, 0.045, 0.3, 0.04, ink)
-    box(0.1, 3.34, 0.39, 0.24, 0.05, 0.04, ink)
+    group.add(hourHand, minuteHand)
+    box(0, 3.34, 0.414, 0.08, 0.08, 0.03, ink)
   }
 
   function entry() {
@@ -115,7 +126,7 @@ export function buildWalls(
     for (const s of [-1, 1]) box(0.11, 3.14 + s * 0.062, 0.26, 0.089, 0.057, 0.01, white)
   }
 
-  return walls.map((wall) => {
+  const facades = walls.map((wall) => {
     const group = new THREE.Group()
     group.name = wall.name
     group.position.set(wall.x, upperLevel, wall.z)
@@ -152,21 +163,29 @@ export function buildWalls(
     }
     const long = wall.name === 'north' || wall.name === 'south'
     for (const s of [-1, 1]) {
-      const x = s * (long ? 4.87 : 5.65)
-      bay(x, long ? 6 : 7)
       if (long) {
+        const x = s * 4.87
+        bay(x, 6)
         bay(s * 13.6, 4)
         print(s * 9.85, 0.082, s === 1)
+        for (const edge of [-1, 1]) ivy(x - 0.21 + edge * 2.52, 3.9, 0.483)
+        pot(x + 0.4, 0.8, 0.23, 0.44)
+        pot(x + 0.86, 0.8, 0.23, 0.32, wood)
+      } else {
+        // The side walls are solid brick with a wood dado and brass sconces.
+        const x = s * 5.65
+        box(x, 1.06, 0.04, 6.8, 0.85, 0.15, wood)
+        for (let i = -4; i <= 4; i++) box(x + i * 0.76, 1.06, 0.127, 0.055, 0.84, 0.035, walnut)
+        box(x, 1.5, 0.1, 6.88, 0.12, 0.22, oak)
+        box(x, 2.88, 0.095, 0.38, 0.78, 0.15, walnut)
+        box(x, 2.93, 0.21, 0.49, 0.58, 0.31, '#fff3be')
+        for (const end of [-1, 1]) box(x, 2.93 + end * 0.31, 0.21, 0.56, 0.08, 0.38, '#cd9246')
       }
       for (const u of long ? [1.93, 7.84, 11.59, 15.62] : [2.22, 9.08]) {
         box(s * u, 2 - upperLevel / 2, 0.16, 0.21, 4 + upperLevel, 0.41, walnut)
       }
-      ivy(x - 0.21 + s * 2.52, 3.9, 0.483)
-      if (long) ivy(x - 0.21 - s * 2.52, 3.9, 0.483)
-      pot(x + 0.4, 0.8, 0.23, 0.44)
-      pot(x + 0.86, 0.8, 0.23, 0.32, wood)
     }
-    if (wall.name === 'north') noticeboard()
+    if (wall.name === 'north') noticeboard(group)
     else if (wall.name === 'south') entry()
     else {
       print(0, 0.082, wall.name === 'west')
@@ -178,4 +197,9 @@ export function buildWalls(
     flush(group)
     return { group, wall }
   })
+  function setClock(minutes: number) {
+    hourHand.rotation.z = (-2 * Math.PI * (minutes % 720)) / 720
+    minuteHand.rotation.z = (-2 * Math.PI * (minutes % 60)) / 60
+  }
+  return { facades, setClock }
 }

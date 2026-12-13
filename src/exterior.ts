@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { generator } from './canvas'
 import { walls, wallVisible } from './layout'
 import { city } from './surfaces'
+import type { lightAt } from './lighting'
 
 type Instance = [x: number, y: number, z: number, w: number, h: number, d: number, color: string]
 
@@ -28,8 +29,8 @@ export function createExterior() {
   const haze = new THREE.Fog(0xd0ecfe, 30, 72)
   scene.fog = haze
   const sun = new THREE.DirectionalLight(0xfff1d3, 2.05)
-  sun.position.set(5, 7, -3)
-  scene.add(sun, new THREE.HemisphereLight(0xe4f5ff, 0x98acd8, 2.3))
+  const sky = new THREE.HemisphereLight(0xe4f5ff, 0x98acd8, 2.3)
+  scene.add(sun, sky)
 
   const rand = generator()
   const concrete = ['#f8e4c9', '#e5ecf7', '#fff6e1', '#e5d7c7', '#bdcfe6']
@@ -39,9 +40,11 @@ export function createExterior() {
   const box = new THREE.BoxGeometry(),
     crown = new THREE.IcosahedronGeometry(1, 1)
   const material = new THREE.MeshLambertMaterial()
+  const litWindows = new THREE.MeshLambertMaterial()
   const streets = walls.map((wall) => {
     const blocks: Instance[] = [],
-      trees: Instance[] = []
+      trees: Instance[] = [],
+      lights: Instance[] = []
     for (let x = -34; x < 35; x += 7 + rand() * 3) {
       const z = -14 - rand() * 10,
         roof = -5.15 + rand() * 5.75,
@@ -53,7 +56,8 @@ export function createExterior() {
       for (let row = 0; row < 5; row++) {
         const y = roof - 1.15 - 2.18 * row
         for (let col = -2; col <= 2; col++) {
-          blocks.push([x + (col * w) / 5.5, y, z + 2.51, w * 0.135, 1.16, 0.06, choose(windows)])
+          const panes = (row * 2 + col + Math.floor(x)) % 3 === 0 ? lights : blocks
+          panes.push([x + (col * w) / 5.5, y, z + 2.51, w * 0.135, 1.16, 0.06, choose(windows)])
         }
         blocks.push([x, y - 0.75, z + 2.61, w, 0.15, 0.45, '#f5f2e9'])
       }
@@ -79,15 +83,24 @@ export function createExterior() {
     const street = new THREE.Group()
     street.position.set(wall.x, 0, wall.z)
     street.rotation.y = wall.yaw
-    street.add(batch(box, material, blocks), batch(crown, material, trees))
+    street.add(
+      batch(box, material, blocks),
+      batch(crown, material, trees),
+      batch(box, litWindows, lights),
+    )
     scene.add(street)
     return { wall, street }
   })
 
   const target = new THREE.WebGLRenderTarget(1, 1)
   const texel = new THREE.Vector2()
+  const daylight = new THREE.Vector2()
   const glass = new THREE.ShaderMaterial({
-    uniforms: { outside: { value: target.texture }, texel: { value: texel } },
+    uniforms: {
+      outside: { value: target.texture },
+      texel: { value: texel },
+      daylight: { value: daylight },
+    },
     vertexShader: `
       varying vec4 clip;
       varying vec2 pane;
@@ -98,7 +111,7 @@ export function createExterior() {
       }`,
     fragmentShader: `
       uniform sampler2D outside;
-      uniform vec2 texel;
+      uniform vec2 texel, daylight;
       varying vec4 clip;
       varying vec2 pane;
       void main(){
@@ -112,7 +125,11 @@ export function createExterior() {
         float gleam = smoothstep(.92,1.,sin(pane.x*14.-pane.y*4. + p.x*2.));
         vec2 edge = min(pane,1.-pane);
         float frame = smoothstep(0.,.065,min(edge.x*1.6,edge.y));
-        color = mix(color/16.,vec3(.76,.92,1.),.085+.09*gleam) * (.81+.19*frame);
+        color /= 16.;
+        color *= mix(vec3(1.),vec3(1.24,.65,.40),daylight.y);
+        color += daylight.y*vec3(.28,.061,.023) * (.4+.6*pane.y);
+        vec3 reflection = mix(vec3(.06,.1,.23),vec3(.76,.92,1.),daylight.x);
+        color = mix(color,reflection,.085+.09*gleam) * (.81+.19*frame);
         gl_FragColor = vec4(color,1.);
         #include <colorspace_fragment>
       }`,
@@ -149,12 +166,19 @@ export function createExterior() {
     box.dispose()
     crown.dispose()
     material.dispose()
+    litWindows.dispose()
     horizon.dispose()
     target.dispose()
   }
-  function invalidate() {
-    // A restored WebGL context needs a fresh render even with a stationary camera.
+  function setLight({ day, sun: direct, warmth, dx, dz }: ReturnType<typeof lightAt>) {
+    daylight.set(day, warmth)
+    sun.position.set(-dx, 1, -dz)
+    sun.intensity = 2.2 * direct
+    sky.intensity = 0.17 + 2.13 * day
+    haze.color.setRGB(0.016 + 0.61 * day, 0.032 + 0.81 * day, 0.095 + 0.9 * day)
+    scene.backgroundIntensity = 0.048 + 0.952 * day
+    litWindows.emissive.setRGB(0.98, 0.56, 0.17).multiplyScalar(1 - day)
     aspect = 0
   }
-  return { glass, render, invalidate, dispose }
+  return { glass, render, setLight, dispose }
 }

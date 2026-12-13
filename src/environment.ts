@@ -1,9 +1,10 @@
 import { generator } from './canvas'
 import * as THREE from 'three'
-import { floorHeight, halfWidth, islands, plants, wallVisible } from './layout'
+import { floorHeight, islands, plants, wallVisible } from './layout'
 import { buildFloor, floorPlan } from './floor'
 import { buildWalls } from './walls'
 import { createExterior } from './exterior'
+import { createLighting, lightAt } from './lighting'
 
 const wood = '#c47c49',
   oak = '#efb877',
@@ -13,100 +14,10 @@ const white = '#fff4df',
   silk = '#fffdf2',
   mint = '#68c9a3'
 const accents = ['#f98462', '#6fadd9', '#ffd367', mint, '#ae90cd', '#427b9c']
-const shadowSpan = halfWidth * 2 + 8
-const eye = new THREE.Vector3()
-const hero = new THREE.Vector3()
 
-// Cut a stippled aperture through foreground furniture covering the avatar.
-function sunlit(material: THREE.Material, shadow: THREE.DataTexture, cutaway = false) {
-  material.customProgramCacheKey = () => (cutaway ? 'furniture' : 'floor')
-  material.addEventListener('dispose', () => shadow.dispose())
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.officeEye = { value: eye }
-    shader.uniforms.hero = { value: hero }
-    shader.uniforms.officeShadow = { value: shadow }
-    shader.vertexShader =
-      'varying vec3 worldPos;\n' +
-      shader.vertexShader.replace(
-        '#include <project_vertex>',
-        '#include <project_vertex>\nworldPos=(modelMatrix * vec4(transformed,1.)).xyz;',
-      )
-    shader.fragmentShader =
-      'varying vec3 worldPos; uniform vec3 hero, officeEye; uniform sampler2D officeShadow;\n' +
-      shader.fragmentShader
-    if (cutaway)
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <clipping_planes_fragment>',
-        `
-        vec3 axis = normalize(officeEye-hero);
-        vec3 delta = worldPos-hero;
-        float ahead = dot(delta,axis);
-        if (worldPos.y > hero.y-.77 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
-          // A narrow vertical aperture keeps the silhouette clear at 15°
-          // without erasing the tops of desks just below the player's feet.
-          vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
-          vec2 local = vec2(dot(delta,across),dot(delta,cross(across,axis)));
-          float radius = length(local / vec2(.66,.96));
-          float threshold = smoothstep(1.,1.4,radius);
-          float pattern = fract(.25 * (floor(gl_FragCoord.x) + 2.*floor(gl_FragCoord.y)));
-          if (pattern >= threshold) discard;
-        }
-      `,
-      )
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      `
-      vec2 uvShadow = (worldPos.xz + vec2(-.48,.72)*worldPos.y + ${shadowSpan / 2}.) / ${shadowSpan}.;
-      float shade = 0.;
-      for(int i = 0; i<4; i++) {
-        vec2 shift = vec2(i%2,i/2)-.5;
-        float caster = texture2D(officeShadow, uvShadow + shift / 1200.).r * 5.;
-        shade += smoothstep(.028,.095,caster-worldPos.y);
-      }
-      outgoingLight *= mix(vec3(1.), vec3(.57,.56,.64), shade*.25);
-      #include <opaque_fragment>
-    `,
-    )
-  }
-  return material
-}
-
-// The world is static, so rasterize its sun-facing height map only once.
-// Project each cuboid onto the ground along the light direction.
-function daylight() {
-  const size = 1920,
-    scale = size / shadowSpan
-  const heights = new Uint8Array(size * size)
-  const shadow = new THREE.DataTexture(heights, size, size, THREE.RedFormat)
-  shadow.needsUpdate = true
-  function cast(x: number, y: number, z: number, w: number, h: number, d: number) {
-    const u = (x - w / 2 + shadowSpan / 2) * scale,
-      v = (z + d / 2 + shadowSpan / 2) * scale
-    const top = (y + h / 2) * scale,
-      base = (y - h / 2) * scale
-    const left = Math.floor(u - 0.48 * top),
-      right = u + w * scale - 0.48 * base
-    const far = Math.floor(v - d * scale + 0.72 * base),
-      near = v + 0.72 * top
-    for (let j = far; j < near; j++)
-      for (let i = left; i < right; i++) {
-        const max = Math.min(
-          top,
-          (u + w * scale - i - 0.5) / 0.48,
-          (j + 0.5 - v + d * scale) / 0.72,
-        )
-        if (max < base || i + 0.5 + 0.48 * max < u || j + 0.5 - 0.72 * max > v) continue
-        const k = j * size + i
-        heights[k] = Math.max(heights[k], Math.round((max / scale) * 51))
-      }
-  }
-  return { shadow, cast }
-}
-
-// Bake cuboids together by visibility group. The palette
-// encodes a consistent warm key light and cool shade without shadow maps.
+// Bake cuboids together by visibility group, keeping the furniture mesh
+// separate so it can also cast shadows from the current light direction.
 export function buildOffice(scene: THREE.Scene) {
-  const sun = daylight()
   scene.background = new THREE.Color(0x28292c)
   const cube = new THREE.BoxGeometry()
   const vert = cube.attributes.position
@@ -125,16 +36,15 @@ export function buildOffice(scene: THREE.Scene) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
     geometry.setIndex(index.slice())
-    parent.add(new THREE.Mesh(geometry, material))
+    const mesh = new THREE.Mesh(geometry, material)
+    parent.add(mesh)
     p.length = colors.length = index.length = 0
+    return mesh
   }
 
   let placingFurniture = false
   function box(x: number, y: number, z: number, w: number, h: number, d: number, c: string) {
-    if (placingFurniture) {
-      y += floorHeight(x, z)
-      sun.cast(x, y, z, w, h, d)
-    }
+    if (placingFurniture) y += floorHeight(x, z)
     const offset = p.length / 3
     color.set(c)
     for (let i = 0; i < vert.count; i++) {
@@ -201,11 +111,11 @@ export function buildOffice(scene: THREE.Scene) {
     box(x + 0.1, y + 0.1, z, 0.075, 0.085, 0.03, c)
   }
 
-  const floor = buildFloor(sunlit(floorPlan(), sun.shadow), box)
+  const floor = buildFloor(floorPlan(), box)
   scene.add(floor.mesh)
   flush(scene)
   const exterior = createExterior()
-  const facades = buildWalls(scene, exterior.glass, { box, flush, pot })
+  const { facades, setClock } = buildWalls(scene, exterior.glass, { box, flush, pot })
 
   placingFurniture = true
   for (const side of [-1, 1]) shelves(side * 9.79, -9.71)
@@ -477,23 +387,33 @@ export function buildOffice(scene: THREE.Scene) {
     box(-13.6 + i * 0.035, 0.618 + i * 0.088, -6.81, 0.47, 0.048, 0.012, white)
   }
 
-  flush(scene, sunlit(new THREE.MeshBasicMaterial({ vertexColors: true }), sun.shadow, true))
+  const furniture = flush(scene)
+  const lighting = createLighting(scene, floor.mesh, furniture)
   cube.dispose()
 
   return {
     floor,
+    avatarTint: lighting.avatarTint,
+    setTime(minutes: number) {
+      const light = lightAt(minutes)
+      setClock(minutes)
+      lighting.setLight(light)
+      exterior.setLight(light)
+    },
     update(
       renderer: THREE.WebGLRenderer,
       camera: THREE.PerspectiveCamera,
       player: { x: number; z: number },
       distance: number,
     ) {
-      eye.copy(camera.position)
-      hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
-      for (const { group, wall } of facades) group.visible = wallVisible(wall, eye)
+      lighting.hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
+      lighting.renderShadow(renderer, camera)
+      for (const { group, wall } of facades) group.visible = wallVisible(wall, camera.position)
       exterior.render(renderer, camera, distance)
     },
-    invalidateExterior: exterior.invalidate,
-    dispose: exterior.dispose,
+    dispose() {
+      lighting.dispose()
+      exterior.dispose()
+    },
   }
 }

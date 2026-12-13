@@ -35,22 +35,6 @@ export function floorPlan() {
       ctx.fillStyle = '#ffe49a'
       ctx.fillRect(x - 0.046, z - 0.046, 0.092, 0.092)
     }
-  // Project the four window bays across the boards.
-  ctx.save()
-  ctx.transform(1, 0, -0.49, 1, -0.49 * halfDepth, 0)
-  const sun = ctx.createLinearGradient(0, -halfDepth, 0, 7)
-  sun.addColorStop(0, '#fffde1c8')
-  sun.addColorStop(1, '#ffea8606')
-  ctx.fillStyle = sun
-  for (const side of [-1, 1])
-    for (let i = 0; i < 5; i++) {
-      const x = side * (i < 3 ? 3.1 + 1.77 * i : 12.6 + 1.77 * (i - 3))
-      for (const offset of [-0.83, 0.025]) {
-        ctx.fillRect(x + offset, -9.9, 0.8, 4.85)
-        ctx.fillRect(x + offset, -4.9, 0.8, 8.5)
-      }
-    }
-  ctx.restore()
   function mat(
     x: number,
     z: number,

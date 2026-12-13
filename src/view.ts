@@ -243,6 +243,7 @@ export class OfficeView {
   private lastSent = 0
   private pending = false
   private request = 0
+  private lightTimer?: number
   private autoScale = 1
   private sampleTime = 0
   private samples = 0
@@ -271,6 +272,7 @@ export class OfficeView {
     host.append(canvas)
     this.resize.observe(host)
     this.bindControls(canvas)
+    this.updateTime()
     this.refresh()
     this.sync([self])
   }
@@ -346,6 +348,17 @@ export class OfficeView {
     this.invalidate()
   }
 
+  // Sleep between local minute boundaries. Resample the clock on wake
+  // instead of accumulating drift after a hidden tab or a suspended laptop.
+  private updateTime = () => {
+    window.clearTimeout(this.lightTimer)
+    if (document.hidden || this.controller.signal.aborted) return
+    const now = new Date()
+    this.office.setTime(now.getHours() * 60 + now.getMinutes())
+    this.invalidate()
+    this.lightTimer = window.setTimeout(this.updateTime, 60000 - (now.getTime() % 60000))
+  }
+
   private bindControls(canvas: HTMLCanvasElement) {
     const signal = this.controller.signal
     const editable = () =>
@@ -396,14 +409,15 @@ export class OfficeView {
           stop()
           cancelAnimationFrame(this.request)
           this.request = this.lastTime = 0
-        } else this.invalidate()
+        }
+        this.updateTime()
       },
       { signal },
     )
     canvas.addEventListener(
       'webglcontextrestored',
       () => {
-        this.office.invalidateExterior()
+        this.updateTime()
         this.refresh()
       },
       { signal },
@@ -606,6 +620,7 @@ export class OfficeView {
     this.walk(dt)
     let moving = this.positionCamera(dt)
     for (const c of this.characters.values()) {
+      c.sprite.material.color.copy(this.office.avatarTint)
       if (c.draw(this.yaw, degToRad(this.pitch), dt)) moving = true
     }
     this.labels()
@@ -637,6 +652,7 @@ export class OfficeView {
 
   dispose() {
     this.controller.abort()
+    window.clearTimeout(this.lightTimer)
     cancelAnimationFrame(this.request)
     this.resize.disconnect()
     for (const c of this.characters.values()) c.destroy()

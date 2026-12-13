@@ -60,3 +60,31 @@ test('初期視点は俯角15度で、カメラ設定の変更後も視点をリ
   await page.getByRole('button', { name: '視点をリセット' }).click()
   await expect.poll(settings).toMatchObject({ pitch: 15, distance: 27 })
 })
+
+test.describe('端末の現地時刻', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' })
+  test('移動せずに日付をまたいでも分の切り替わりで壁時計を描き直す', async ({ page }) => {
+    // At midnight the ambient light is constant. Only the clock hands move.
+    await page.clock.install({ time: new Date('2026-12-13T23:59:00+09:00') })
+    await page.goto('/')
+    await expect(page.locator('.link-state.live')).toBeVisible()
+    await page.clock.pauseAt(new Date('2026-12-13T23:59:50+09:00'))
+    const bounds = (await page.getByLabel('オフィスのフロア').boundingBox())!
+    const size = Math.floor(bounds.height * 0.09)
+    const clock = () =>
+      page.screenshot({
+        clip: {
+          x: bounds.x + (bounds.width - size) / 2,
+          y: bounds.y + bounds.height * 0.045,
+          width: size,
+          height: size,
+        },
+      })
+    const before = await clock()
+    await page.clock.fastForward(8000)
+    expect((await clock()).equals(before)).toBe(true)
+    await page.clock.fastForward(3000)
+    await page.clock.runFor(50)
+    expect((await clock()).equals(before)).toBe(false)
+  })
+})
