@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Miniflare, Response } from 'miniflare'
+import { entryScript, verifyOffice } from '../scripts/verify.ts'
 
 const root = '.cloudflare/output/v1/workers/default/'
 const {
@@ -77,6 +78,15 @@ async function office(bindings, run) {
     const session = await worker.dispatchFetch(origin + '/api/session')
     assert.equal(session.headers.get('Cache-Control'), 'no-store')
     await session.json()
+    if (bindings === settings) {
+      await verifyOffice(
+        origin,
+        JSON.parse(readFileSync('.cloudflare/output/v1/config.json', 'utf8')).buildContext.mode,
+        process.env.GITHUB_SHA || 'local',
+        entryScript(readFileSync(root + 'assets/index.html', 'utf8')),
+        (url) => worker.dispatchFetch(url, { redirect: 'manual' }),
+      )
+    }
     if (bindings === settings && process.argv.includes('--browser')) {
       const { smoke } = await import('./production-browser.mjs')
       await smoke((await worker.ready).origin, owner)

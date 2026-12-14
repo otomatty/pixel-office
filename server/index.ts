@@ -55,7 +55,10 @@ export class Office extends DurableObject<Env> {
       if (!ice) data.iceInvalid = true
       else if (ice.length) data.iceServers = ice
     }
-    return json(data)
+    const response = json(data)
+    response.headers.set('X-Office-Environment', import.meta.env.MODE)
+    response.headers.set('X-Office-Revision', __OFFICE_REVISION__)
+    return response
   }
 
   private endSession(token: string) {

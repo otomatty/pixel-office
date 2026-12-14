@@ -106,6 +106,8 @@ E2E ではシステムの Chromium か `CHROMIUM_PATH` で指定した実行フ�
 
 ## 本番運用と設計
 
+[ステージングと本番のリリース手順](docs/deployment.md)では、main の保護、GitHub Environments、公開前後の検証と復旧方法を説明しています。自動公開は初期状態で無効です。
+
 本番では Google の確認済みアドレスと招待を照合し、Cloudflare Workers と Durable Object 内の SQLite で1フロアを管理します。開発用の自動ログインは本番では無効です。公開前に [Google OAuth、最初の管理者、Cloudflare の設定](docs/server.md)と[メディアの接続条件](docs/media.md)を確認してください。
 
 - [Issue ごとに決めたことと残る検証](docs/decisions.md)
