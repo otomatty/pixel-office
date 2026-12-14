@@ -120,9 +120,20 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
         return { maxBitrate, maxFramerate, connections: peers.length }
       })
     await expect.poll(encoding).toEqual({ maxBitrate: 80000, maxFramerate: 8, connections: 1 })
-    await page.evaluate(() =>
-      Object.defineProperty(navigator, 'connection', { value: { saveData: false } }),
-    )
+    await page.evaluate(() => {
+      const pc = (window as unknown as TestWindow).peers.at(-1)!
+      const camera = pc.getTransceivers()[1].sender
+      const apply = camera.setParameters.bind(camera)
+      camera.setParameters = (params) => {
+        if (!document.body.dataset.rejected) {
+          document.body.dataset.rejected = 'yes'
+          return Promise.reject(new DOMException('Transient failure', 'OperationError'))
+        }
+        return apply(params)
+      }
+      Object.defineProperty(navigator, 'connection', { value: { saveData: false } })
+    })
+    await expect(page.locator('body')).toHaveAttribute('data-rejected', 'yes')
     await expect.poll(encoding).toEqual({ maxBitrate: 160000, maxFramerate: 15, connections: 1 })
 
     const stream = await video.evaluateHandle((el) => (el as HTMLVideoElement).srcObject)

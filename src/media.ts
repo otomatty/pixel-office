@@ -19,6 +19,7 @@ function liveVideo(stream?: MediaStream) {
 }
 
 type Limits = ReturnType<typeof planUploads>['limits']
+type EncodingState = { applied?: Limits[number]; pending: boolean; retryAt: number }
 
 /**
  * One connection per active pair. The lower ID always offers; the three
@@ -31,7 +32,7 @@ class Link {
   failedAt = 0
   candidates: RTCIceCandidateInit[] = []
   receiveQueue = Promise.resolve()
-  private limits: Limits[number][] = []
+  private encoding: EncodingState[] = slots.map(() => ({ pending: false, retryAt: 0 }))
   sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
   received: Partial<Record<Device, MediaStream>> = {}
   gain?: GainNode
@@ -128,20 +129,32 @@ class Link {
       })
   }
 
+  private async applyLimit(sender: RTCRtpSender, state: EncodingState, limit: Limits[number]) {
+    state.pending = true
+    try {
+      const params = sender.getParameters()
+      if (!params.encodings?.length) return
+      Object.assign(params.encodings[0], limit)
+      await sender.setParameters(params)
+      state.applied = limit
+    } catch {
+      // A transient rejection must not leave the previous budget in place
+      // forever. Avoid retrying unsupported parameters on every movement.
+      state.retryAt = Date.now() + 1000
+    } finally {
+      state.pending = false
+    }
+  }
+
   sync(tracks: (MediaStreamTrack | null)[], limits: Limits) {
     if (!this.pc.remoteDescription || this.pc.signalingState !== 'stable') return
     this.pc.getTransceivers().forEach(({ sender }, i) => {
       const next = tracks[i]
       // A change of tier needs no new tracks or SDP negotiation. Never
       // delay a detach while waiting for an optional encoding adjustment.
-      if (next && this.limits[i] !== limits[i]) {
-        this.limits[i] = limits[i]
-        const params = sender.getParameters()
-        if (params.encodings?.length) {
-          Object.assign(params.encodings[0], limits[i])
-          void sender.setParameters(params).catch(() => {})
-        }
-      }
+      const state = this.encoding[i]
+      if (next && !state.pending && state.applied !== limits[i] && Date.now() >= state.retryAt)
+        void this.applyLimit(sender, state, limits[i])
       if ((this.sent.get(sender) ?? null) === next) return
       this.sent.set(sender, next)
       void sender.replaceTrack(next).catch(() => {
