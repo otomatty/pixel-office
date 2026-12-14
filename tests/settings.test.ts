@@ -5,11 +5,15 @@ import { defaultSettings, type Settings } from '../src/types'
 test('設定は送信時の値で順番に保存し、先行する失敗で次の変更を上書きしない', async () => {
   const current = { ...defaultSettings }
   const writes: Settings[] = []
+  let rejectFirst!: (error: Error) => void
+  const firstWrite = new Promise<never>((_, reject) => {
+    rejectFirst = reject
+  })
   const queue = new SettingsQueue(
     current,
     async (snapshot) => {
       writes.push(snapshot)
-      if (writes.length === 1) throw Error('first')
+      if (writes.length === 1) await firstWrite
     },
     () => {},
   )
@@ -19,6 +23,10 @@ test('設定は送信時の値で順番に保存し、先行する失敗で次�
   const second = queue.save(draft)
   draft.mic = 'c'
   expect(current.mic).toBe('b')
+  // Let both submissions reach the queue while the first write is blocked.
+  await Promise.resolve()
+  expect(writes.map((s) => s.mic)).toEqual(['a'])
+  rejectFirst(Error('first'))
   await expect(first).rejects.toThrow('first')
   await second
   expect(writes.map((s) => s.mic)).toEqual(['a', 'b'])
@@ -39,10 +47,10 @@ test('保存失敗時に確定値へ戻し、待機中に直接変更したズ�
   await queue.save(current)
   expect(previous).toHaveLength(0)
   const pending = queue.save({ ...current, quality: 'low', camera: 'a', distance: 22 })
-  current.distance = 27
+  current.distance = 30
   current.camera = 'b'
   await expect(pending).rejects.toThrow('write')
-  expect(current).toEqual({ ...defaultSettings, quality: 'mid', camera: 'b', distance: 27 })
+  expect(current).toEqual({ ...defaultSettings, quality: 'mid', camera: 'b', distance: 30 })
   expect(previous.map((s) => s.quality)).toEqual(['mid', 'low'])
 })
 
