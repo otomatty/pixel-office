@@ -1,6 +1,6 @@
 import { expect, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { Room, placePlayer } from '../server/room'
+import { Room } from '../server/room'
 import { canWalk, entrance, spawn } from '../src/layout'
 import { seats, seatedPosition } from '../src/seats'
 import type { Player, ServerEvent } from '../src/types'
@@ -124,17 +124,6 @@ test('local demo allows isolated management trials, invited accounts keep normal
   expect(db.session(token)?.user.id).toBe(alice.id)
 })
 
-test('fifty clients joining together land on separate walkable spots', () => {
-  const occupied: (typeof spawn)[] = []
-  for (let i = 0; i < 50; i++) {
-    const p = placePlayer(spawn, occupied)
-    expect(canWalk(p.x, p.z)).toBe(true)
-    expect(occupied.every((other) => Math.hypot(other.x - p.x, other.z - p.z) >= 1.1)).toBe(true)
-    occupied.push(p)
-  }
-  expect(occupied[0]).toEqual(spawn)
-})
-
 test('profile size limit counts streamed bytes and cancels oversized bodies', async () => {
   const input = 'あ'.repeat(2730) + 'AB'
   const bytes = new TextEncoder().encode(input)
@@ -218,6 +207,9 @@ function connectedPair() {
       id: user.id,
       messages: [] as ServerEvent[],
       readyState: WebSocket.OPEN as WebSocket['readyState'],
+      close() {
+        this.readyState = WebSocket.CLOSED
+      },
       send(value: string) {
         this.messages.push(JSON.parse(value))
       },
@@ -357,7 +349,9 @@ test('同時に画面共有を要求したときは一人だけが許可され�
   send(a.id, 2, true)
   expect(a.messages.at(-1)).toEqual({ type: 'share', request: 2, accepted: true })
   const beforeDenial = a.messages.length
+  const beforeReply = b.messages.length
   send(b.id, 3, true)
+  expect(b.messages).toHaveLength(beforeReply + 1)
   expect(a.messages).toHaveLength(beforeDenial)
   expect(b.messages.at(-1)).toEqual({ type: 'share', request: 3, accepted: false })
   const second = room.peers.get(b.id)!
@@ -764,7 +758,7 @@ test('片方の座標だけが変わっても位置は常に一組で送り、�
   const room = wake()
   const move = (patch: unknown) =>
     room.receive(room.peers.get(sender.id)!.socket, JSON.stringify({ type: 'update', patch }))
-  move({ x: 1 })
+  move({ x: 1, audio: false, dir: 0 })
   move({ z: 2 })
   move({ x: 1, z: 2, dir: 1 })
   move({ dir: 1 })
@@ -773,4 +767,104 @@ test('片方の座標だけが変わっても位置は常に一組で送り、�
     { type: 'update', id: sender.id, patch: { x: 1, z: 2 } },
     { type: 'update', id: sender.id, patch: { dir: 1 } },
   ])
+})
+
+test('休止復帰時は切断中や状態がない接続を復元せず、退出済みのメンバー更新を無視する', () => {
+  const { users, sockets, wake } = connectedPair()
+  sockets[0].readyState = WebSocket.CLOSING
+  const room = wake()
+  expect([...room.peers.keys()]).toEqual([users[1].id])
+  room.revoke(users[0].id)
+  room.updateProfile(users[0])
+  expect(sockets[1].messages).toEqual([])
+  const empty = new Room({
+    storage: { sql: sqlStorage() },
+    getWebSockets: () => [{ readyState: WebSocket.OPEN, deserializeAttachment: () => null }],
+  } as unknown as DurableObjectState)
+  expect(empty.peers.size).toBe(0)
+})
+
+test('期限ちょうどに接続を失効させ、切断開始後は個別の応答も送らない', () => {
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(a.id)!
+  a.readyState = WebSocket.CLOSING
+  room.receive(peer.socket, '{"type":"ping"}')
+  expect(a.messages).toEqual([])
+  const expires = Date.now() + 1000
+  peer.expires = expires
+  room.revokeExpired(expires - 1)
+  expect(room.peers.size).toBe(2)
+  room.revokeExpired(expires)
+  expect(room.peers.has(a.id)).toBe(false)
+  expect(b.messages).toEqual([{ type: 'leave', id: a.id }])
+  expect(a.messages).toEqual([])
+})
+
+test('すべてのリアクションに対応し、未対応の絵文字を除いて毎秒5回まで許可する', () => {
+  const {
+    sockets: [sender, recipient],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  const emoji = ['👋', '👍', '❤️', '👏', '🎉', '☕', '😂', '💡']
+  const send = (value: string) =>
+    room.receive(peer.socket, JSON.stringify({ type: 'reaction', emoji: value }))
+  send('❓')
+  emoji.slice(0, 6).forEach(send)
+  expect(recipient.messages).toHaveLength(5)
+  peer.window -= 1000
+  emoji.slice(5).forEach(send)
+  expect(recipient.messages).toEqual(
+    emoji.map((value) => ({ type: 'reaction', from: sender.id, emoji: value })),
+  )
+})
+
+test('対象外のバイナリや長すぎるフレームは有効なメッセージの枠を消費しない', () => {
+  const {
+    sockets: [sender],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  for (let i = 0; i < 120; i++) {
+    room.receive(peer.socket, new ArrayBuffer(1))
+    room.receive(peer.socket, ' '.repeat(32769))
+  }
+  room.receive(peer.socket, '{"type":"ping"}')
+  expect(sender.messages).toEqual([{ type: 'pong' }])
+})
+
+test('着席は座席の出口から15 cmまでとし、境界を越えたら拒否する', () => {
+  const {
+    sockets: [sender],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const peer = room.peers.get(sender.id)!
+  const seat = seats.find((s) => s.id === 'stool-1')!
+  for (const offset of [0.151, 0.15]) {
+    const patch = { ...seat.exit, z: seat.exit.z + offset }
+    room.receive(peer.socket, JSON.stringify({ type: 'update', patch }))
+    expect(peer.player).toMatchObject(patch)
+    room.receive(peer.socket, JSON.stringify({ type: 'sit', request: 1, seat: seat.id }))
+    expect(sender.messages.at(-1)).toEqual({ type: 'sit', request: 1, accepted: offset === 0.15 })
+  }
+})
+
+test('デモと招待の識別子を Google の識別子と別に扱う', () => {
+  const db = database()
+  const demo = db.demo('')!
+  const invited = db.invite(member.email)!
+  db.demo('', invited.id)
+  for (const [email, sub] of [
+    [demo.email, demo.email.split('@')[0]],
+    [member.email, invited.id],
+  ]) {
+    expect(db.google({ ...member, email, sub }, owner.email)).toBeUndefined()
+  }
 })

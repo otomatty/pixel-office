@@ -8,6 +8,8 @@ const required = new Set([
   'server/room.ts',
   'server/store.ts',
   'server/validation.ts',
+  'src/settings.ts',
+  'src/room-policy.ts',
   'src/camera.ts',
   'src/navigation.ts',
   'src/proximity.ts',

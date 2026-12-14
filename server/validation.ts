@@ -48,7 +48,7 @@ export function sanitizePatch(player: Player, patch: Changes) {
     (next.presence ?? player.presence) !== 'ok' &&
     (next.presence || next.audio || next.video || next.share || next.speaking)
   ) {
-    Object.assign(next, { audio: false, video: false, share: false, speaking: false })
+    Object.assign(next, { audio: false, video: false, share: false })
   }
   if (next.audio === false || (next.speaking && !(next.audio ?? player.audio)))
     next.speaking = false

@@ -78,3 +78,46 @@ test('執務机の当たり判定の境界上を歩けるが、内側へ1cm入�
   expect(clear(front, { ...front, x: 4.5 })).toBe(true)
   expect(clear(front, { ...front, z: 3.245 })).toBe(false)
 })
+
+test('机の角に斜めに接する経路は避け、1 cm 外側なら直進する', () => {
+  const start = { x: -1.46, z: -2.24 }
+  const corner = { x: -1.66, z: -2.03 }
+  expect(clear(start, corner)).toBe(false)
+  expect(clear(start, { ...corner, x: -1.65 })).toBe(true)
+  const end = { x: 10.67, z: -0.74 }
+  expect(route({ x: 13.12, z: 1.7 }, end)).toEqual([end])
+})
+
+test('家具のすき間では斜めの一歩を使い、不要な遠回りを避ける', () => {
+  const cases = [
+    { start: { x: -6.99, z: 3.9 }, end: { x: -6.81, z: 3.07 }, max: 1 },
+    { start: { x: -11.53, z: -2.88 }, end: { x: -11.94, z: -1.44 }, max: 1.65 },
+    { start: { x: -14.87, z: 1.67 }, end: { x: -12.42, z: -0.05 }, max: 10 },
+  ]
+  for (const { start, end, max } of cases) {
+    const path = route(start, end)
+    expect(path.at(-1)).toEqual(end)
+    let previous = start
+    let length = 0
+    for (const point of path) {
+      expect(clear(previous, point)).toBe(true)
+      length += Math.hypot(point.x - previous.x, point.z - previous.z)
+      previous = point
+    }
+    expect(length).toBeLessThan(max)
+  }
+})
+
+test('家具の内側をクリックしても全フロアの探索を開始しない', () => {
+  let reads = 0
+  const target = {
+    get x() {
+      reads++
+      return coffeeTableX
+    },
+    z: 0.2,
+  }
+  expect(route(spawn, target)).toEqual([])
+  // Check the amount of work without timing the machine running CI.
+  expect(reads).toBeLessThan(10)
+})

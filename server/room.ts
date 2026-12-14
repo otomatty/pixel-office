@@ -1,10 +1,9 @@
 import { seatById, seatedPosition, standingPosition } from '../src/seats'
-import { canWalk, spawn } from '../src/layout'
+import { placePlayer, reactions } from '../src/room-policy'
 import type { Changes, ClientEvent, Player, Profile, ServerEvent } from '../src/types'
 import { Store, publicPlayer } from './store'
 import { sanitizePatch } from './validation'
 
-const reactions = ['👋', '👍', '❤️', '👏', '🎉', '☕', '😂', '💡']
 type Attachment = {
   player: Player
   expires: number
@@ -20,25 +19,6 @@ function send(socket: WebSocket, event: ServerEvent) {
 
 function persist({ player, expires, token, saved, knocked, socket }: Peer) {
   socket.serializeAttachment({ player, expires, token, saved, knocked } satisfies Attachment)
-}
-
-// Decide at connection time. Multiple browsers can finish /session before any
-// socket is connected, and returning users can have the same saved coordinates.
-export function placePlayer(preferred: typeof spawn, occupied: (typeof spawn)[]) {
-  const free = (x: number, z: number) =>
-    canWalk(x, z) && occupied.every((p) => Math.hypot(p.x - x, p.z - z) >= 1.1)
-  const { x, z } = preferred
-  if (free(x, z)) return { x, z }
-  for (let ring = 1; ring <= 16; ring++) {
-    const steps = ring * 8
-    for (let i = 0; i < steps; i++) {
-      const angle = (i * Math.PI * 2) / steps
-      const px = x + Math.cos(angle) * ring * 1.55
-      const pz = z + Math.sin(angle) * ring * 1.55
-      if (free(px, pz)) return { x: px, z: pz }
-    }
-  }
-  return spawn
 }
 
 export class Room {
@@ -160,10 +140,10 @@ export class Room {
     }
     // Keep the two coordinates together, including when only one axis moved.
     // A seat release and enforced media stops are changes in their own right.
-    const moved = patch.x !== undefined && (patch.x !== player.x || patch.z !== player.z)
+    const samePosition = patch.x === player.x && patch.z === player.z
     for (const key of Object.keys(patch) as (keyof Changes)[]) {
-      if (moved && (key === 'x' || key === 'z')) continue
-      if (player[key] === patch[key]) delete patch[key]
+      const unchanged = key === 'x' || key === 'z' ? samePosition : player[key] === patch[key]
+      if (unchanged) delete patch[key]
     }
     if (!Object.keys(patch).length) return
     Object.assign(player, patch)
@@ -202,10 +182,7 @@ export class Room {
         if (!Number.isSafeInteger(event.request) || typeof event.active !== 'boolean') return
         // Commit the exclusive slot before acknowledging. The sender will not
         // attach screen tracks to any peer until it receives this response.
-        if (!event.active) {
-          if (player.share) this.update(peer, { share: false })
-          return
-        }
+        if (!event.active) return this.update(peer, { share: false })
         const accepted = player.presence === 'ok' && this.shareAvailable(peer)
         if (accepted) this.update(peer, { share: true })
         return send(socket, { type: 'share', request: event.request, accepted })
