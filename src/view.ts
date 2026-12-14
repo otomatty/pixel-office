@@ -1,3 +1,4 @@
+import type { FrameMeter } from './metrics'
 import { Armchair, PersonStanding, X } from 'lucide'
 import { icon, tip } from './ui'
 import * as THREE from 'three'
@@ -77,6 +78,7 @@ export class OfficeView {
   private readonly software = this.autoScale === lowScale
   private sampleTime = 0
   private samples = 0
+  private measure?: FrameMeter['record']
 
   constructor(
     host: HTMLElement,
@@ -646,6 +648,12 @@ export class OfficeView {
     }
   }
 
+  observeFrames(record?: FrameMeter['record']) {
+    this.measure = record
+    // Count the scene, shadows and all lens passes as one displayed frame.
+    this.renderer.info.autoReset = !record
+  }
+
   private frame = (now: number) => {
     this.request = 0
     if (document.hidden) return
@@ -668,8 +676,15 @@ export class OfficeView {
       if (c.draw(this.orbit.yaw, degToRad(this.pitch), dt)) moving = true
     }
     this.labels()
+    const start = this.measure ? performance.now() : 0
+    if (this.measure) this.renderer.info.reset()
     this.office.update(this.renderer, this.camera, this.self, this.distance)
     this.lens.render(this.renderer, this.scene, this.camera, this.softwareAuto)
+    if (this.measure) {
+      const { calls, triangles } = this.renderer.info.render
+      const { width, height } = this.renderer.domElement
+      this.measure({ ms: performance.now() - start, calls, triangles, width, height })
+    }
     // Stop completely when idle. Only count consecutive moving frames when
     // adapting resolution, never user think time or a background tab.
     if (moving || this.keys.size || this.waypoints.length || this.pending) {

@@ -13,6 +13,7 @@ import {
   Smile,
   Users,
 } from 'lucide'
+import type { Diagnostics } from './diagnostics'
 import type { OfficeView } from './view'
 import { supportsFloor } from './readiness'
 import { floorUnavailable, login, prepareEntry, welcome } from './entry'
@@ -67,6 +68,7 @@ let iceServers: RTCIceServer[] | undefined
 let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: OfficeMedia
 let others = new Map<string, Player>()
 let chat: OfficeChat | undefined
+let diagnostics: Diagnostics | undefined
 let team: Player[] = []
 let settings: SettingsQueue
 let settingsTimer = 0
@@ -120,6 +122,7 @@ function initMedia() {
     requestShare: (request, active) => socket?.send({ type: 'share', request, active }) ?? false,
     change: mediaChanged,
     error: (message) => {
+      diagnostics?.error('media')
       const alert = $('#device-error')
       if (!alert || !panel.hidden) return tip(message)
       alert.textContent = message
@@ -210,7 +213,13 @@ async function enter(save = false) {
     entering = false
   }
 }
+function endDiagnostics() {
+  diagnostics?.dispose()
+  diagnostics = undefined
+}
+
 function stop() {
+  endDiagnostics()
   generation++
   settings.leave()
   clearInterval(meterTimer)
@@ -245,6 +254,7 @@ function lost(code: number) {
     )
     return
   }
+  diagnostics?.error('socket')
   knock?.dismiss()
   chat?.disconnected()
   view?.releaseSeat()
@@ -353,6 +363,7 @@ function receive(event: ServerEvent) {
       chat?.receive(event.message)
       break
     case 'error':
+      diagnostics?.error('server')
       if (event.chatId) chat?.failed(event.chatId)
       tip(event.message)
       break
@@ -566,7 +577,19 @@ async function dispatch(id: string) {
       )
       break
     case 'help':
-      help()
+      help(!!diagnostics)
+      break
+    case 'diagnostics': {
+      const entry = view
+      const { Diagnostics } = await import('./diagnostics')
+      if (!view || entry !== view || !socket || diagnostics || panel.dataset.page !== 'help') return
+      closePanel()
+      diagnostics = new Diagnostics(view, media, socket)
+      break
+    }
+    case 'end-diagnostics':
+      if (panel.dataset.page === 'help') closePanel()
+      endDiagnostics()
       break
     case 'closer':
       view?.zoom(-3)
@@ -622,6 +645,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (popup.firstChild) closePopup()
+    else if (panel.hidden && diagnostics) endDiagnostics()
     else if (!me?.first) closePanel()
   }
 })

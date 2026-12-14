@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowRight,
   Check,
   ChevronLeft,
@@ -311,7 +312,8 @@ export async function admin() {
   }
   await refresh()
 }
-export function help() {
+export function help(diagnosing: boolean) {
+  const label = diagnosing ? '診断を終了' : 'パフォーマンス診断'
   openPanel(
     'help',
     '操作ガイド',
@@ -340,6 +342,9 @@ export function help() {
     <p>3 m 以内で声がはっきり聞こえ、8 m で消えます。カメラは近い順に4人まで表示します。画面共有はフロアで1人、8 m 以内の相手に届きます。</p>
     <p>名前を押すとノックできます。「集中中」「離席」では音声・映像・共有・ノックが止まります。在席状況は手動で切り替えます。</p>
     <p>録音・録画は禁止です。アプリは音声・映像を保存しません。チャットは全メンバーに公開され、30日間残ります。</p>
+    <h3>開発者向け</h3>
+    ${action(diagnosing ? 'end-diagnostics' : 'diagnostics', label, icon(Activity, 18) + label, 'row')}
+    <p>描画と通信の状態をこのタブで確認します。計測結果は送信されません。</p>
   `,
   )
 }

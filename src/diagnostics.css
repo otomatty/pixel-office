@@ -1,0 +1,115 @@
+#diagnostics {
+  --diagnostic-top: calc(var(--edge) + 64px);
+  top: var(--diagnostic-top);
+  right: var(--edge);
+  width: min(284px, 100% - 2 * var(--edge));
+  max-height: calc(100dvh - var(--diagnostic-top) - var(--edge) - 155px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.55;
+}
+#diagnostics header {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 4px 8px 6px 13px;
+  font-size: 14px;
+}
+#diagnostics header > svg {
+  color: #74eacb;
+}
+#diagnostics header strong,
+#diagnostics header span {
+  flex: 1;
+}
+#diagnostics header span {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+#diagnostics:has([aria-expanded='false']) strong,
+#diagnostics:has([aria-expanded='true']) header span {
+  display: none;
+}
+#diagnostics header button {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+}
+#diagnostics header button:hover,
+#diagnostics header button:focus-visible {
+  background: #514d6c;
+  color: white;
+}
+#diagnostics section {
+  padding: 10px 14px 13px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#diagnostics h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: #3b4fb4;
+}
+#diagnostics h3 span {
+  font-size: 11px;
+  font-weight: 750;
+}
+#diagnostics dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin: 0 0 8px;
+  border-bottom: 1px solid #dcd9cc;
+  padding-bottom: 8px;
+  gap: 2px 4px;
+}
+#diagnostics dt {
+  color: #554e65;
+}
+#diagnostics dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+}
+#diagnostics ol {
+  list-style: none;
+  padding: 0;
+  color: #a13341;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+#diagnostics p {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #655f70;
+}
+@media (min-width: 540px) {
+  #ui:has(#diagnostics) #videos {
+    max-width: calc(100vw - 3 * var(--edge) - 284px);
+  }
+}
+@media (max-width: 760px) {
+  #ui:has(#diagnostics) .zoom {
+    flex-direction: row;
+  }
+  #diagnostics {
+    max-height: calc(100dvh - var(--diagnostic-top) - 168px);
+  }
+}
+@media (max-width: 730px) {
+  #ui:has(#audience:not([hidden])) #diagnostics {
+    --diagnostic-top: calc(var(--edge) + 95px);
+  }
+}
+@media (max-width: 539px) and (min-height: 540px) {
+  #ui:has(#videos .tile:not([hidden])) #diagnostics {
+    --diagnostic-top: calc(var(--edge) + 200px);
+  }
+}

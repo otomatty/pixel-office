@@ -25,7 +25,7 @@ bun run test:coverage
 
 単体テストが読み込んだファイルを対象に、LCOV の実行行数の合計を計測行数の合計で割り、丸める前の値が **90%以上** であることを確認します。Bun のテキスト出力はファイルごとの割合を平均するため、数値が異なることがあります。ブラウザでのみ読み込む画面などはこの数値に含まれません。
 
-[集計スクリプト](../scripts/coverage.ts) では認証、入力検証、保存、通信、位置決定、カメラ、経路探索、配信先判定、設定保存の計測漏れも検出します。対象を移動・分割する場合は `required` も更新してください。ローカルでは `coverage/junit.xml` と `coverage/lcov.info` が出力され、Actions では14日間保存されます。
+[集計スクリプト](../scripts/coverage.ts) では認証、入力検証、保存、通信、位置決定、カメラ、経路探索、配信先判定、設定保存、診断用の集計処理の計測漏れも検出します。対象を移動・分割する場合は `required` も更新してください。ローカルでは `coverage/junit.xml` と `coverage/lcov.info` が出力され、Actions では14日間保存されます。
 
 [共通セットアップ](../.github/actions/setup/action.yml) は Bun のダウンロードキャッシュを OS、CPU、Bun のバージョン、ロックファイルごとに再利用し、依存関係を毎回ロックファイルからインストールします。Dependabot が週1回、Actions と Bun の依存関係の更新を提案します。検証ジョブに公開用の認証情報は渡しません。main でのみ使える[公開ジョブと権限](deployment.md)は別に設定します。
 
@@ -64,7 +64,7 @@ MUTATION_BASE=origin/main bun run test:mutation
 | --- | ---: |
 | 入退室・メッセージ `server/room.ts`、配信先・音量の判定 `src/proximity.ts` | 95% |
 | 送信画質 `src/media-policy.ts`、設定・認証・入力検証・保存 `server/config.ts`、`server/google.ts`、`server/validation.ts`、`server/store.ts` | 90% |
-| カメラ `src/camera.ts`、経路探索 `src/navigation.ts`、入室・ノックの位置とリアクション `src/room-policy.ts`、設定保存 `src/settings.ts` | 90% |
+| カメラ `src/camera.ts`、経路探索 `src/navigation.ts`、入室・ノックの位置とリアクション `src/room-policy.ts`、設定保存 `src/settings.ts`、[診断](diagnostics.md)の集計 `src/metrics.ts` | 90% |
 
 全体で80%以上、かつ各ファイルが上表の基準を満たす必要があります。[対象と最低スコア](../scripts/mutation-policy.ts) はコードで管理します。Stryker の計算に従い、テスト失敗で検出した変更（Killed）とタイムアウト（Timeout）を検出数に含めます。計測対象の欠落、実行エラー、テスト失敗で検出した変更が0件のファイルがあれば失敗します。
 
@@ -72,11 +72,11 @@ MUTATION_BASE=origin/main bun run test:mutation
 - 未検出の変更を確認し、実際に挙動が変わる場合は、その入力と期待する結果を単体テストに追加します。タイムアウトが増えた場合は無限ループか実行環境の遅延かも確認してください。
 - Bun は Stryker のコマンドランナーから呼び出します。計測コードを埋め込むと全45席の経路探索が長時間かかるため、`tests/seats.test.ts` は通常の単体テストで毎回実行し、ミューテーションでは `tests/navigation.test.ts` の短い経路で障害物、壁際、近道の判定を検証します。
 
-### 未検出の変更を調べるとき
+### 画面と通話処理の分割時に調べた未検出の変更
 
 初回の未検出48件には、休止復帰時の接続、期限・着席距離・投稿数の境界、デモの識別子、カメラの停止角、移動の遠回りなどが含まれていました。空き場所とリアクションの判定を共通化した後も `src/room-policy.ts` を検査します。設定保存は初回失敗、連続保存、退出、応答待ちの変更を個別に検査します。
 
-再計測で残った6件を次のように分類しました。いずれも検査から除外していません。
+診断の集計を追加する前の11ファイルの再計測で残った6件を次のように分類しました。いずれも検査から除外していません。
 
 | 場所 | 変更と確認結果 |
 | --- | --- |

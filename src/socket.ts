@@ -1,7 +1,9 @@
+import type { SocketMeter } from './metrics'
 import type { ClientEvent, ServerEvent } from './types'
 
 /** A new socket always starts with a fresh roster. Never replay old media signals. */
 export class OfficeSocket {
+  private traffic?: SocketMeter['record']
   private ws?: WebSocket
   private backoff = 500
   private timeout = 0
@@ -19,9 +21,14 @@ export class OfficeSocket {
     this.heartbeat = window.setInterval(this.check, 20000)
     this.connect()
   }
+  observeTraffic(record?: SocketMeter['record']) {
+    this.traffic = record
+  }
   send(event: ClientEvent) {
     if (!this.connected || this.ws?.readyState !== WebSocket.OPEN) return false
-    this.ws.send(JSON.stringify(event))
+    const payload = JSON.stringify(event)
+    this.ws.send(payload)
+    this.traffic?.('send', payload)
     return true
   }
   private check = () => {
@@ -49,6 +56,7 @@ export class OfficeSocket {
     this.waitingSince = Date.now()
     ws.onmessage = ({ data }) => {
       if (this.closed || this.ws !== ws) return
+      this.traffic?.('receive', data)
       const event: ServerEvent = JSON.parse(data)
       if (this.connected || event.type === 'init') this.waitingSince = undefined
       if (event.type === 'disconnect') {
@@ -74,6 +82,7 @@ export class OfficeSocket {
     this.backoff = Math.min(15000, this.backoff * 2)
   }
   dispose() {
+    this.traffic = undefined
     this.closed = true
     this.connected = false
     this.ws?.close(1000)
