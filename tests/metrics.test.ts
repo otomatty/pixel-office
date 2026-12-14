@@ -123,11 +123,14 @@ test('未接続の相手は計測せず、統計取得に失敗した相手が�
     c = link(),
     meter = new RtcMeter()
   a.connectionState = 'connecting'
+  let requests = 0
   a.getStats = b.getStats = async () => {
+    requests++
     throw Error('private message')
   }
   c.update({ type: 'remote-inbound-rtp', id: 'id', roundTripTime: 0 })
   expect(await meter.read([a, b, c])).toMatchObject({ connected: 2, total: 3, failures: 1, rtt: 0 })
+  expect(requests).toBe(1)
 })
 
 test('統計が欠落した相手や異常なカウンターを他の相手の通信量と混ぜない', async () => {
@@ -195,7 +198,13 @@ test('経路選択の情報が不足しても使用中の経路だけを採用�
     nominated: true,
     currentRoundTripTime: 0.12,
   }
-  a.update(transport, pair, { ...pair, id: 'old', nominated: false, currentRoundTripTime: 2 })
+  a.update(
+    transport,
+    pair,
+    { ...pair, id: 'old', nominated: false, currentRoundTripTime: 2 },
+    // Only a transport report can select an ICE path.
+    { id: 'other', type: 'vendor-extension', selectedCandidatePairId: 'old' },
+  )
   expect((await meter.read([a])).rtt).toBe(120)
   a.update(
     { ...pair, currentRoundTripTime: undefined },
@@ -216,4 +225,57 @@ test('getStats の応答前に切断された接続の古い統計は表示し�
   const result = meter.read([a])
   a.connectionState = 'closed'
   expect(await result).toMatchObject({ connected: 0, rtt: undefined, failures: 0 })
+})
+
+test('重複受信で累積損失数が負になっても区間ごとの差分を計算する', async () => {
+  const a = link(),
+    meter = new RtcMeter()
+  a.update(inbound(0, 0, 0, 0))
+  await meter.read([a])
+  a.update(inbound(1000, 1800, 11, -1))
+  expect((await meter.read([a])).loss).toBe(0)
+  a.update(inbound(2000, 2800, 20, 0))
+  expect((await meter.read([a])).loss).toBe(10)
+  let time = 2000
+  for (const invalid of [Number.NaN, Infinity]) {
+    time += 1000
+    a.update(inbound(time, time, time / 100, invalid))
+    expect((await meter.read([a])).loss).toBeUndefined()
+    time += 1000
+    a.update(inbound(time, time, time / 100, 3))
+    expect((await meter.read([a])).loss).toBeUndefined()
+  }
+})
+
+test('切断や統計取得の失敗をまたぐ区間は、影響を受けた相手の差分だけを破棄する', async () => {
+  for (const gap of ['disconnected', 'failure', 'absent']) {
+    const a = link(),
+      b = link(),
+      meter = new RtcMeter()
+    const stats = a.getStats
+    a.update(inbound(0, 0, 0, 0), outbound(0, 0))
+    b.update(inbound(0, 0, 0, 0))
+    await meter.read([a, b])
+    if (gap === 'disconnected') a.connectionState = 'disconnected'
+    if (gap === 'failure') a.getStats = () => Promise.reject(new Error('stats'))
+    b.update(inbound(1000, 1000, 10, 0))
+    const partial = await meter.read(gap === 'absent' ? [b] : [a, b])
+    expect(partial).toMatchObject({ received: 8, failures: gap === 'failure' ? 1 : 0 })
+    a.connectionState = 'connected'
+    a.getStats = stats
+    a.update(inbound(2000, 11000, 42, 60), outbound(2000, 400))
+    b.update(inbound(2000, 2000, 19, 1))
+    expect(await meter.read([a, b])).toMatchObject({ sent: undefined, received: 8, loss: 10 })
+    a.update(inbound(3000, 13000, 61, 61), outbound(3000, 500))
+    expect(await meter.read([a])).toMatchObject({ sent: 0.8, received: 16, loss: 5 })
+  }
+})
+
+test('統計取得中に切断された相手の取得失敗をエラーに数えない', async () => {
+  const a = link(),
+    meter = new RtcMeter()
+  a.getStats = () => Promise.reject(new Error('closed'))
+  const sample = meter.read([a])
+  a.connectionState = 'closed'
+  expect(await sample).toMatchObject({ connected: 0, failures: 0 })
 })

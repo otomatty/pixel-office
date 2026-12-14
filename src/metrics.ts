@@ -71,8 +71,12 @@ type Stat = RTCStats & {
 
 type Link = Pick<RTCPeerConnection, 'getStats' | 'connectionState'>
 
+function finite(n: number | undefined): n is number {
+  return Number.isFinite(n)
+}
+
 function valid(n: number | undefined): n is number {
-  return n !== undefined && Number.isFinite(n) && n >= 0
+  return finite(n) && n >= 0
 }
 
 function delta(next: number | undefined, previous: number | undefined) {
@@ -103,7 +107,8 @@ function addStream(stat: Stat, previous: Counter | undefined, totals: Totals): C
     totals[key] = (totals[key] ?? 0) + (transferred * 8) / elapsed
   }
   const delivered = delta(received, previous.received)
-  if (inbound && delivered !== undefined && valid(lost) && valid(previous.lost)) {
+  // RFC 3550 §6.4.1 permits negative cumulative loss after duplicate packets.
+  if (inbound && delivered !== undefined && finite(lost) && finite(previous.lost)) {
     totals.delivered += delivered
     // Late packets can decrease the cumulative lost counter.
     totals.lost += Math.max(0, lost - previous.lost)
@@ -153,6 +158,9 @@ export class RtcMeter {
 
   async read(links: Link[]) {
     const totals: Totals = { delivered: 0, lost: 0 }
+    // Compare adjacent samples only. A missing or disconnected peer must
+    // start a fresh interval, even when its RTCPeerConnection is reused.
+    const current = new WeakMap<Link, Map<string, Counter>>()
     let failures = 0
     await Promise.all(
       links.map(async (link) => {
@@ -160,12 +168,13 @@ export class RtcMeter {
         try {
           const report = await link.getStats()
           if (link.connectionState !== 'connected') return
-          this.previous.set(link, addReport(report, this.previous.get(link), totals))
+          current.set(link, addReport(report, this.previous.get(link), totals))
         } catch {
-          failures++
+          if (link.connectionState === 'connected') failures++
         }
       }),
     )
+    this.previous = current
     const { sent, received, rtt, delivered, lost } = totals
     const packets = delivered + lost
     return {
