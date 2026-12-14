@@ -14,12 +14,14 @@ bun run test:coverage
 
 ## GitHub Actions の確認方法
 
-[CI](../.github/workflows/ci.yml) は PR、main への push、手動実行で次の2ジョブを並列実行します。PR を更新すると同じ PR の古い実行を取り消します。
+[CI](../.github/workflows/ci.yml) は PR、main への push、手動実行で次の4ジョブを並列実行します。PR を更新すると同じ PR の古い実行を取り消します。
 
 | ジョブ | 確認内容 |
 | --- | --- |
 | Static checks | TypeScript の型、Vite+ の Lint とフォーマット。警告も修正対象です。 |
 | Unit tests and coverage | Bun の単体テストと行カバレッジ。実行結果は Actions のジョブ概要、詳細は `unit-coverage` の成果物で確認できます。 |
+| Browser and visual regression | Playwright で仮想機器を使い、通話と画面共有を含む E2E と朝・夜の描画比較を行います。 |
+| Production build and capacity | 一時サーバーで50接続を検証し、公開用ビルドを Miniflare と Chromium で動かし、Cloudflare のドライランを行います。 |
 
 単体テストが読み込んだファイルを対象に、LCOV の実行行数の合計を計測行数の合計で割り、丸める前の値が **90%以上** であることを確認します。Bun のテキスト出力はファイルごとの割合を平均するため、数値が異なることがあります。ブラウザでのみ読み込む画面などはこの数値に含まれません。
 
@@ -27,12 +29,27 @@ bun run test:coverage
 
 [共通セットアップ](../.github/actions/setup/action.yml) は Bun のダウンロードキャッシュを OS、CPU、Bun のバージョン、ロックファイルごとに再利用し、依存関係を毎回ロックファイルからインストールします。Dependabot が週1回、Actions と Bun の依存関係の更新を提案します。CI にデプロイ権限はありません。
 
+## ブラウザ・配布物の確認
+
+```sh
+bunx playwright install --with-deps --no-shell chromium
+bun run e2e
+bun tests/capacity.ts
+bun run test:production --browser
+bunx cf deploy --prebuilt --dry-run
+```
+
+- CI はロックファイルに対応する Chromium を使用します。各テストは別のブラウザセッションを使い、同じ一時フロアで競合しないよう1ワーカーで実行します。CI では ICE 候補が見つからない場合もメディア受信の確認を必須とします。ローカルでは[テスト用 TURN](media.md#確認方法)を使えます。
+- 失敗時は Actions の `browser-failures` を7日間保存します。展開後に `bunx playwright show-report 展開先` で失敗した操作、トレース、画面と差分を確認できます。CI はデモ専用です。公開先や実際の認証情報を指定しないでください。
+- [描画テスト](../e2e/visual.spec.ts)は800 × 500、画質「中」、日本時間の朝9時半と夜9時半に固定し、名前やボタンを除いて WebGL の出力を比較します。色差のしきい値は0.13、許容する画素数は0.3%です。見た目を意図的に変更した場合に限り、Linux で `bun run e2e e2e/visual.spec.ts --update-snapshots=changed` を実行し、両方の画像を目視確認してコミットします。通常実行では基準画像を作成・変更しません。
+- 50接続試験では全員が同じ位置を5回ずつ送った場合も各相手に1回だけ届くことを確認します。全員の音声・映像負荷、実際の Google ログイン、インターネット越しの通話は[実環境で別途確認](release.md)します。
+
 ## ミューテーションテスト
 
 [StrykerJS](https://stryker-mutator.io/docs/stryker-js/introduction/) が一度に1か所ずつ条件式や演算子を変更し、Bun のテストがその変更を検出できるかを調べます。テストが通ってしまった変更は HTML レポートの `Survived` から確認できます。
 
 ```sh
-# 設定した8ファイルをすべて検証する
+# 設定した9ファイルをすべて検証する
 bun run test:mutation
 
 # ブランチの分岐点から HEAD までに変更された対象を検証する
@@ -46,7 +63,7 @@ MUTATION_BASE=origin/main bun run test:mutation
 | 検証対象 | 最低スコア |
 | --- | ---: |
 | 配信先・音量の判定 `src/proximity.ts` | 95% |
-| 設定・認証・入力検証・保存 `server/config.ts`、`server/google.ts`、`server/validation.ts`、`server/store.ts` | 90% |
+| 送信画質 `src/media-policy.ts`、設定・認証・入力検証・保存 `server/config.ts`、`server/google.ts`、`server/validation.ts`、`server/store.ts` | 90% |
 | 入退室・メッセージ `server/room.ts`、カメラ `src/camera.ts`、経路探索 `src/navigation.ts` | 80% |
 
 全体で80%以上、かつ各ファイルが上表の基準を満たす必要があります。[対象と最低スコア](../scripts/mutation-policy.ts) はコードで管理します。Stryker の計算に従い、テスト失敗で検出した変更（Killed）とタイムアウト（Timeout）を検出数に含めます。計測対象の欠落、実行エラー、テスト失敗で検出した変更が0件のファイルがあれば失敗します。

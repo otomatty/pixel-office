@@ -1,15 +1,10 @@
-import { existsSync } from 'node:fs'
+import { chromiumOptions } from './chromium.ts'
 import { chromium, expect } from '@playwright/test'
 
 // The local Worker does the OAuth exchange and sets the production cookies.
 // Stop at the redirect to Google and supply only the simulated callback.
 export async function smoke(origin, email) {
-  const browser = await chromium.launch({
-    executablePath:
-      process.env.CHROMIUM_PATH ||
-      (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
-    args: ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
-  })
+  const browser = await chromium.launch(chromiumOptions)
   try {
     const page = await browser.newPage({ viewport: { width: 860, height: 590 } })
     const errors = []

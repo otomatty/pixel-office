@@ -1,5 +1,9 @@
 name: Set up pixel-office
 description: Install the pinned runtimes and dependencies from bun.lock
+inputs:
+  chromium:
+    description: Install Playwright Chromium for browser tests
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -15,4 +19,7 @@ runs:
         path: ~/.bun/install/cache
         key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock') }}
     - run: bun install --frozen-lockfile
+      shell: bash
+    - if: inputs.chromium == 'true'
+      run: bunx playwright install --with-deps --no-shell chromium
       shell: bash
