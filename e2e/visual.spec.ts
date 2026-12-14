@@ -1,6 +1,16 @@
 import { expect, test } from '@playwright/test'
+import { chromiumOptions } from '../tests/chromium'
 
-test.use({ viewport: { width: 800, height: 500 }, deviceScaleFactor: 1, timezoneId: 'Asia/Tokyo' })
+// Use a common renderer and one reference for all host platforms.
+test.use({
+  launchOptions: {
+    ...chromiumOptions,
+    args: [...chromiumOptions.args, '--use-angle=swiftshader'],
+  },
+  viewport: { width: 800, height: 500 },
+  deviceScaleFactor: 1,
+  timezoneId: 'Asia/Tokyo',
+})
 
 // Exercise the real floor, lighting, avatars and lens. Omit DOM labels and
 // controls so browser fonts, account names and notifications cannot affect it.
