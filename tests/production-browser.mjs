@@ -8,6 +8,11 @@ export async function smoke(origin, email) {
   try {
     const page = await browser.newPage({ viewport: { width: 860, height: 590 } })
     const errors = []
+    const diagnosticAssets = []
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (path.includes('/diagnostics-')) diagnosticAssets.push(path)
+    })
     page.on('pageerror', (error) => errors.push(error.message))
     page.on('console', (msg) => {
       if (msg.type() === 'error' && msg.text().includes('Content Security Policy'))
@@ -30,6 +35,12 @@ export async function smoke(origin, email) {
     await button('オフィスに入る').click()
     await page.locator('.link-state.live').waitFor()
     await expect(page.locator('.nameplate')).toHaveCount(1)
+    expect(diagnosticAssets).toEqual([])
+    await button('操作ガイド').click()
+    await button('パフォーマンス診断').click()
+    await expect(page.locator('#diagnostics [data-stat=state]')).toHaveText('接続済み')
+    expect(diagnosticAssets.some((path) => path.endsWith('.js'))).toBe(true)
+    await button('診断を終了').click()
     await button('チャット').click()
     await page.getByPlaceholder('メッセージを入力').fill('本番ビルドの確認')
     await button('送信').click()

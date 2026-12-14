@@ -286,6 +286,12 @@ export class OfficeMedia {
     if (changed) this.options.change()
   }
 
+  // Read existing connections on demand. Opening diagnostics must never
+  // create a connection, start media, or change the subscription plan.
+  statsSources(): Pick<RTCPeerConnection, 'getStats' | 'connectionState'>[] {
+    return Array.from(this.peers.values(), (peer) => peer.pc)
+  }
+
   leave() {
     this.self = undefined
     this.others = []

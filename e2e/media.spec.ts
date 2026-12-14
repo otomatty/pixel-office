@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { openDiagnostics } from './diagnostics'
 
 async function setup(page: Page) {
   await page.setViewportSize({ width: 800, height: 500 })
@@ -27,6 +28,10 @@ async function setup(page: Page) {
       constructor(config?: RTCConfiguration) {
         super(config)
         peers.push(this)
+      }
+      override getStats(selector?: MediaStreamTrack | null) {
+        document.body.dataset.statsCalls = String(Number(document.body.dataset.statsCalls ?? 0) + 1)
+        return super.getStats(selector)
       }
     }
   })
@@ -136,6 +141,25 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
     await expect(page.locator('body')).toHaveAttribute('data-rejected', 'yes')
     await expect.poll(encoding).toEqual({ maxBitrate: 160000, maxFramerate: 15, connections: 1 })
 
+    // Both ends already have a live call. Inspect it without adding links
+    // or polling stats before opt-in and after the diagnostic panel closes.
+    await expect(page.locator('body')).not.toHaveAttribute('data-stats-calls')
+    await expect(viewer.locator('body')).not.toHaveAttribute('data-stats-calls')
+    const [senderStats, receiverStats] = await Promise.all([
+      openDiagnostics(page),
+      openDiagnostics(viewer),
+    ])
+    await expect(senderStats.locator('[data-stat=links]')).toHaveText('1 / 1 接続')
+    await expect(senderStats.locator('[data-stat=rtc-up]')).toHaveText(/^[1-9].* kbit\/s$/)
+    await expect(receiverStats.locator('[data-stat=rtc-down]')).toHaveText(/^[1-9].* kbit\/s$/)
+    await expect(receiverStats.locator('[data-stat=loss]')).toHaveText(/%$/)
+    await expect(receiverStats.locator('[data-stat=rtt]')).toHaveText(/ms$/)
+    await Promise.all([page.keyboard.press('Escape'), viewer.keyboard.press('Escape')])
+    await expect(senderStats).toHaveCount(0)
+    await expect(receiverStats).toHaveCount(0)
+    const calls = await page.locator('body').getAttribute('data-stats-calls')
+    expect(calls).toBeTruthy()
+
     const stream = await video.evaluateHandle((el) => (el as HTMLVideoElement).srcObject)
     const rename = await page.request.patch('/api/profile', {
       headers: { Origin: new URL(page.url()).origin },
@@ -190,6 +214,8 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
         }),
       )
       .toBeTruthy()
+    await expect(page.locator('body')).toHaveAttribute('data-stats-calls', calls!)
+    expect((await encoding()).connections).toBe(1)
     await page.getByRole('button', { name: 'カメラをオフ', exact: true }).click()
     await expect(video).toHaveCount(0)
     await page.getByRole('button', { name: 'マイクをオフ', exact: true }).click()

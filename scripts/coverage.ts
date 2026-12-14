@@ -9,6 +9,7 @@ const required = new Set([
   'server/store.ts',
   'server/validation.ts',
   'src/settings.ts',
+  'src/metrics.ts',
   'src/room-policy.ts',
   'src/camera.ts',
   'src/navigation.ts',

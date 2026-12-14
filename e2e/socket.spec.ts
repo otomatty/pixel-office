@@ -9,6 +9,7 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
     const clock = Date.now
     const lost: number[] = []
     const frames: string[] = []
+    const measured: string[] = []
     const sockets: Silent[] = []
     class Silent {
       static OPEN = 1
@@ -42,6 +43,9 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
         document.dispatchEvent(new Event('visibilitychange'))
       }
       sockets[0].emit('init')
+      socket.observeTraffic((direction: string, payload: string) =>
+        measured.push(direction + ' ' + JSON.parse(payload).type),
+      )
       check(75000)
       sockets[0].emit('pong')
       check(120000)
@@ -52,11 +56,14 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
       sockets[1].emit('init')
       sockets[0].emit('disconnect')
       sockets[0].onclose?.({ code: 4002 })
+      socket.observeTraffic()
+      sockets[1].emit('pong')
       return {
         healthy,
         disconnected,
         restored: socket.connected,
         frames,
+        measured,
         connections: sockets.length,
         lost: lost.length,
       }
@@ -71,6 +78,7 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
     disconnected: true,
     restored: true,
     frames: ['ping', 'ping'],
+    measured: ['send ping', 'receive pong', 'send ping', 'receive init'],
     connections: 2,
     lost: 1,
   })
