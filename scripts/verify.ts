@@ -28,6 +28,7 @@ export async function verifyOffice(
     state.user !== null ||
     state.loginReady !== true ||
     'iceServers' in state ||
+    'turnEnabled' in state ||
     session.headers.has('Set-Cookie')
   )
     throw Error('Expected anonymous, login-ready production session')

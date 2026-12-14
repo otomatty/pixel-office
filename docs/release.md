@@ -80,9 +80,9 @@ CPU は DevTools Protocol の `SystemInfo.getProcessInfo` で得た種別ごと�
 bun run preflight /path/to/secrets.json https://office.example.org
 ```
 
-ファイルの内容を出力せず、必須の文字列、管理者メールアドレス、ICE 設定を検査します。入力に問題があると終了コード 1 で停止します。表示されたリダイレクト URI を Google Cloud の登録値と照合してください。TURN 未設定時は警告だけで終了します。このコマンドでは外部接続もデプロイも行いません。
+ファイルの内容を出力せず、必須の文字列、管理者メールアドレス、ICE 設定を検査します。入力に問題があると終了コード 1 で停止します。表示されたリダイレクト URI を Google Cloud の登録値と照合してください。TURN 未設定時はこのコマンドでは警告だけですが、ステージングの公開時は [TURN キーの2項目](deployment.md#初回設定) が必須です。このコマンドでは外部接続もデプロイも行いません。
 
-公開前に Cloudflare の設定への受け渡しも検査できます。テスト用の値を使う場合は、実際のデプロイに使うファイルと分けてください。ドライランの結果で 4 項目が Secret として認識されていることを確認します。
+公開前に Cloudflare の設定への受け渡しも検査できます。テスト用の値を使う場合は、実際のデプロイに使うファイルと分けてください。ドライランの結果で本番は 4 項目、ステージングは 6 項目が Secret として認識されていることを確認します。
 
 ```sh
 bunx cf deploy --prebuilt --dry-run --secrets-file /path/to/secrets.json

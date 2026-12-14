@@ -4,10 +4,11 @@ import type { Player } from './types'
 
 import { LocalDevices, type DeviceEvents } from './devices'
 import { PeerLink, type Signaling } from './peer'
+import { TurnClient, type RequestTurn } from './turn'
 import type { Device } from './readiness'
 
 type Videos = { camera?: MediaStream; share?: MediaStream }
-type Options = Signaling & DeviceEvents & { change: () => void }
+type Options = Signaling & DeviceEvents & { change: () => void; requestTurn?: RequestTurn }
 
 function liveVideo(stream?: MediaStream) {
   const track = stream?.getVideoTracks()[0]
@@ -39,9 +40,22 @@ export class OfficeMedia {
   private stopped = false
   private reportedAt = 0
   private retryAfter = 0
+  private activeIce?: RTCIceServer[]
+  readonly turn?: TurnClient
 
   constructor(private options: Options) {
     this.devices = new LocalDevices(options, () => this.resume(), this.deviceChanged)
+    if (options.requestTurn) {
+      this.turn = new TurnClient(
+        options.requestTurn,
+        (servers) => {
+          const ice = [...(options.iceServers ?? []), ...servers]
+          this.activeIce = servers.length ? ice : undefined
+          for (const peer of this.peers.values()) peer.updateIce(ice, !!servers.length)
+        },
+        () => options.error('通話の中継設定を取得できません。直接接続を試しながら再取得します。'),
+      )
+    }
   }
 
   private checkVoice = () => {
@@ -247,7 +261,8 @@ export class OfficeMedia {
           this.peers.delete(id)
           if (Date.now() < this.retryAfter) continue
           try {
-            peer = new PeerLink(id, self.id < id, this.options, this.refresh)
+            peer = new PeerLink(id, self.id < id, this.options, this.refresh, this.turn?.ensure())
+            if (this.activeIce) peer.updateIce(this.activeIce, false)
           } catch {
             // An unsupported browser or invalid ICE settings must not break
             // roster updates and chat for the entire floor.
@@ -282,6 +297,7 @@ export class OfficeMedia {
       this.peers.delete(id)
       if (this.streams.delete(id)) changed = true
     }
+    if (this.peers.size) void this.turn?.ensure()
     this.updateActivity()
     if (changed) this.options.change()
   }
@@ -297,6 +313,7 @@ export class OfficeMedia {
     this.others = []
     for (const peer of this.peers.values()) peer.close()
     this.peers.clear()
+    this.turn?.reset()
     this.uploads.clear()
     this.streams.clear()
     this.speaking.clear()

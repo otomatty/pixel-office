@@ -16,6 +16,9 @@ export default defineConfig(({ mode }) => ({
             GOOGLE_CLIENT_SECRET: bindings.secret(),
             ADMIN_EMAIL: bindings.secret(),
             ICE_SERVERS: bindings.secret(),
+            ...(mode === 'staging'
+              ? { TURN_KEY_ID: bindings.secret(), TURN_KEY_API_TOKEN: bindings.secret() }
+              : {}),
           },
   },
 }))

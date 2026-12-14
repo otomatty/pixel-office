@@ -26,7 +26,8 @@ export default defineConfig({
   webServer: process.env.BASE_URL
     ? undefined
     : {
-        command: 'PIXEL_EPHEMERAL=1 bun run dev --host 127.0.0.1 --strictPort --bypass-lock',
+        command: 'bun run dev --host 127.0.0.1 --strictPort --bypass-lock',
+        env: { PIXEL_EPHEMERAL: '1' },
         url: 'http://127.0.0.1:5173',
         reuseExistingServer: false,
       },

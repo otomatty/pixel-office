@@ -1,6 +1,12 @@
 import type { Credentials } from './google'
 
-export type Env = Credentials & { LOCAL_DEMO?: string; ADMIN_EMAIL: string; ICE_SERVERS?: string }
+export type Env = Credentials & {
+  LOCAL_DEMO?: string
+  ADMIN_EMAIL: string
+  ICE_SERVERS?: string
+  TURN_KEY_ID?: string
+  TURN_KEY_API_TOKEN?: string
+}
 
 export function validEmail(email: string) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
@@ -41,14 +47,16 @@ function iceScheme(value: unknown) {
 
 // Only pass browser ICE fields to signed-in members. A broken relay setting
 // must not prevent login, chat, or an administrator from diagnosing it.
-export function parseIce(value?: string): RTCIceServer[] | undefined {
+export function parseIce(value?: string, privateToken?: string) {
   if (!value) return []
-  let servers: unknown
   try {
-    servers = JSON.parse(value)
+    return validateIce(JSON.parse(value), privateToken)
   } catch {
     return
   }
+}
+
+export function validateIce(servers: unknown, privateToken?: string): RTCIceServer[] | undefined {
   if (!Array.isArray(servers)) return
   const result: RTCIceServer[] = []
   for (const server of servers) {
@@ -67,5 +75,7 @@ export function parseIce(value?: string): RTCIceServer[] | undefined {
       result.push({ urls, username, credential })
     } else result.push({ urls })
   }
+  // Reject a provider key accidentally copied to the public ICE settings.
+  if (privateToken && JSON.stringify(result).includes(privateToken)) return
   return result
 }

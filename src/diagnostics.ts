@@ -1,6 +1,7 @@
 import { Activity, ChevronDown, ChevronUp, X } from 'lucide'
 import './diagnostics.css'
 import { FrameMeter, RtcMeter, SocketMeter } from './metrics'
+import { testRelay } from './turn-test'
 import { $, action, icon, ui } from './ui'
 import type { OfficeMedia } from './media'
 import type { OfficeSocket } from './socket'
@@ -31,6 +32,7 @@ export class Diagnostics {
   private root = document.createElement('aside')
   private stopSampling?: () => void
   private count = 0
+  private relayTest?: AbortController
 
   constructor(
     private view: OfficeView,
@@ -56,7 +58,16 @@ export class Diagnostics {
         <dl>
           ${row('rtc-up', '送信')}${row('rtc-down', '受信')}
           ${row('rtt', '最大往復時間')}${row('loss', '受信パケットロス')}
+          ${media.turn ? row('turn', 'TURN 認証') : ''}
         </dl>
+        ${
+          media.turn
+            ? `<div class="relay-test">
+          <button type="button" class="btn small full">TURN 接続テスト</button>
+          <p role="status">マイクやカメラを使わず、中継経路で短いデータを往復させます。</p>
+        </div>`
+            : ''
+        }
         <h3>WebSocket <span data-stat="state"></span></h3>
         <dl>${row('ws-up', '送信')}${row('ws-down', '受信')}</dl>
         <h3>エラー <span data-stat="errors">0 件</span></h3>
@@ -74,9 +85,38 @@ export class Diagnostics {
     }
     compact(false)
     toggle.onclick = () => compact(!details.hidden)
+    const test = this.root.querySelector<HTMLButtonElement>('.relay-test button')
+    if (test) test.onclick = () => void this.checkRelay(test)
     ui.append(this.root)
     document.addEventListener('visibilitychange', this.visibility)
     this.visibility()
+  }
+
+  private async checkRelay(button: HTMLButtonElement) {
+    const turn = this.media.turn
+    if (!turn || this.relayTest) return
+    const result = $('.relay-test p', this.root)
+    const controller = new AbortController()
+    this.relayTest = controller
+    button.disabled = true
+    result.textContent = '中継サーバーに接続しています…'
+    const timeout = setTimeout(() => controller.abort(), 20_000)
+    try {
+      const servers = await turn.forTest()
+      if (!servers) {
+        result.textContent = '認証情報を取得できません。30秒ほど待って再試行してください。'
+        return
+      }
+      await testRelay(servers, controller.signal)
+      result.textContent = '成功 · TURN 経由でデータの往復を確認しました。'
+    } catch {
+      result.textContent = '接続できません。回線や TURN の設定を確認してください。'
+    } finally {
+      clearTimeout(timeout)
+      controller.abort()
+      this.relayTest = undefined
+      button.disabled = false
+    }
   }
 
   private show(name: string, text: string) {
@@ -98,7 +138,10 @@ export class Diagnostics {
   private visibility = () => {
     this.stopSampling?.()
     this.stopSampling = undefined
-    if (document.hidden) return
+    if (document.hidden) {
+      this.relayTest?.abort()
+      return
+    }
 
     const controller = new AbortController()
     const { signal } = controller
@@ -117,6 +160,7 @@ export class Diagnostics {
     let busy = false
     let rtt: number | undefined
     const sampleRtc = async () => {
+      if (this.media.turn) this.show('turn', this.media.turn.status)
       if (busy) return
       busy = true
       try {
@@ -168,6 +212,7 @@ export class Diagnostics {
   }
 
   dispose() {
+    this.relayTest?.abort()
     document.removeEventListener('visibilitychange', this.visibility)
     this.stopSampling?.()
     this.stopSampling = undefined

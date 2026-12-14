@@ -7,6 +7,7 @@ const required = new Set([
   'server/google.ts',
   'server/room.ts',
   'server/store.ts',
+  'server/turn.ts',
   'server/validation.ts',
   'src/settings.ts',
   'src/metrics.ts',
@@ -15,13 +16,14 @@ const required = new Set([
   'src/navigation.ts',
   'src/proximity.ts',
   'src/media-policy.ts',
+  'src/turn.ts',
 ])
 let hit = 0
 let found = 0
 const lcov = readFileSync('coverage/lcov.info', 'utf8')
 for (const record of lcov.trim().split('end_of_record')) {
   if (!record.trim()) continue
-  const file = /^SF:(.+)$/m.exec(record)?.[1]
+  const file = /^SF:(.+)$/m.exec(record)?.[1]?.replaceAll('\\', '/')
   const lines = Number(/^LF:(\d+)$/m.exec(record)?.[1])
   const covered = Number(/^LH:(\d+)$/m.exec(record)?.[1])
   if (!file || !(lines > 0 && covered >= 0 && covered <= lines)) {

@@ -103,14 +103,19 @@ let account: { id: string; expired: () => void } | undefined
 export function bindAccount(id: string, expired: () => void) {
   account = { id, expired }
 }
-export async function api<T>(url: string, method = 'GET', data?: unknown): Promise<T> {
+export async function api<T>(
+  url: string,
+  method = 'GET',
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const active = url === 'session' ? undefined : account
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (active) headers.set('X-Pixel-Account', active.id)
   const response = await fetch('/api/' + url, {
     method,
     headers,
-    signal: url === 'logout' ? AbortSignal.timeout(12000) : undefined,
+    signal: signal ?? (url === 'logout' ? AbortSignal.timeout(12000) : undefined),
     body: data ? JSON.stringify(data) : undefined,
   })
   if (!response.ok) {

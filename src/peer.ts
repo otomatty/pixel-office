@@ -20,6 +20,7 @@ export class PeerLink {
   failedAt = 0
   private candidates: RTCIceCandidateInit[] = []
   private receiveQueue = Promise.resolve()
+  private restartPending = false
   private encoding: EncodingState[] = slots.map(() => ({ pending: false, retryAt: 0 }))
   private sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
   readonly received: Partial<Record<Device, MediaStream>> = {}
@@ -35,6 +36,7 @@ export class PeerLink {
     readonly offerer: boolean,
     private options: Signaling,
     private refresh: () => void,
+    iceReady?: Promise<void>,
   ) {
     const pc = (this.pc = new RTCPeerConnection({ iceServers: options.iceServers ?? [] }))
     pc.onconnectionstatechange = () => {
@@ -45,13 +47,21 @@ export class PeerLink {
     pc.onicecandidate = ({ candidate }) => {
       if (candidate) this.send({ candidate: candidate.toJSON() })
     }
+    // Queue incoming SDP and trickled candidates even if the remote browser
+    // got its credentials sooner. No ICE gathering starts before this gate.
+    if (iceReady)
+      this.receiveQueue = iceReady.then(() => {
+        this.born = Date.now()
+      })
     if (offerer) {
       this.session = crypto.randomUUID()
       for (const slot of slots)
         pc.addTransceiver(slot === 'mic' ? 'audio' : 'video', { direction: 'sendrecv' })
-      this.receiveQueue = this.describe().catch(() => {
-        this.failedAt = Date.now()
-      })
+      this.receiveQueue = this.receiveQueue
+        .then(() => this.describe())
+        .catch(() => {
+          this.failedAt = Date.now()
+        })
     }
   }
 
@@ -68,9 +78,43 @@ export class PeerLink {
     }
   }
 
-  private async describe() {
+  private async describe(restart = false) {
+    if (this.pc.signalingState === 'closed') return
     await this.pc.setLocalDescription()
-    this.send({ description: this.pc.localDescription?.toJSON() })
+    this.send({ description: this.pc.localDescription?.toJSON(), restart })
+  }
+
+  // A renewal may arrive after the offer has already gathered candidates.
+  // Keep one pending restart until the answer returns us to stable, then
+  // gather again with the latest configuration. Only the lower ID offers.
+  private restartIfReady() {
+    if (!this.restartPending || this.pc.signalingState !== 'stable') return
+    this.restartPending = false
+    if (!this.offerer) return this.send({ restart: true })
+    this.born = Date.now()
+    this.pc.restartIce()
+    return this.describe(true)
+  }
+
+  updateIce(iceServers: RTCIceServer[], renewed: boolean) {
+    const pc = this.pc
+    if (pc.signalingState === 'closed') return
+    try {
+      pc.setConfiguration({ ...pc.getConfiguration(), iceServers })
+      if (!renewed || !pc.remoteDescription) return
+      const transport = pc.getSenders()[0]?.transport?.iceTransport
+      const local = transport?.getSelectedCandidatePair?.()?.local
+      if (local?.type && local.type !== 'relay') return
+      this.restartPending = true
+      this.receiveQueue = this.receiveQueue
+        .then(() => this.restartIfReady())
+        .catch(() => {
+          this.failedAt ||= Date.now()
+        })
+    } catch {
+      // A rejected configuration leaves the previous ICE settings intact.
+      // Let the browser continue a working call or gather direct candidates.
+    }
   }
 
   // Trickle ICE and SDP arrive on the same ordered socket, but asynchronous
@@ -83,6 +127,11 @@ export class PeerLink {
         if (typeof message.session !== 'string' || !message.session) return
         if (!this.session) this.session = message.session
         if (message.session !== this.session) return
+        const restart = message.restart === true && !!pc.remoteDescription
+        if (restart && !message.description && this.offerer) {
+          this.restartPending = true
+          return this.restartIfReady()
+        }
         if (message.candidate) {
           const candidate = message.candidate as RTCIceCandidateInit
           if (pc.remoteDescription) await this.addCandidate(candidate)
@@ -93,19 +142,25 @@ export class PeerLink {
         if (
           !description ||
           description.type !== (this.offerer ? 'answer' : 'offer') ||
-          pc.remoteDescription
+          (this.offerer && pc.signalingState !== 'have-local-offer') ||
+          (pc.remoteDescription && !restart)
         )
           return
+        if (restart) this.born = Date.now()
         await pc.setRemoteDescription(description)
         const channels = pc.getTransceivers()
         if (channels.length !== slots.length) throw Error('Unexpected track count')
         if (!this.offerer) {
           for (const channel of channels) channel.direction = 'sendrecv'
-          await this.describe()
+          await this.describe(restart)
         }
         for (const candidate of this.candidates) await this.addCandidate(candidate)
         this.candidates.length = 0
         if (this.pc.signalingState === 'closed') return
+        if (restart) {
+          this.refresh()
+          return this.restartIfReady()
+        }
         channels.forEach(({ receiver }, i) => {
           const { track } = receiver
           this.received[slots[i]] = new MediaStream([track])
@@ -136,9 +191,12 @@ export class PeerLink {
   }
 
   sync(tracks: (MediaStreamTrack | null)[], limits: Limits) {
-    if (!this.pc.remoteDescription || this.pc.signalingState !== 'stable') return
+    if (!this.pc.remoteDescription) return
     this.pc.getTransceivers().forEach(({ sender }, i) => {
       const next = tracks[i]
+      // During an ICE restart, pause new subscriptions but detach at once
+      // if someone mutes or leaves earshot, even while awaiting an answer.
+      if (next && this.pc.signalingState !== 'stable') return
       // A change of tier needs no new tracks or SDP negotiation. Never
       // delay a detach while waiting for an optional encoding adjustment.
       const state = this.encoding[i]

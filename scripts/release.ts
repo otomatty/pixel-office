@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { httpsOrigin, officeSecrets, preflight } from './preflight'
+import { allWorkerSecrets, httpsOrigin, preflight, workerSecrets } from './preflight'
 import { entryScript, verifyOffice } from './verify'
 
 class ReleaseError extends Error {}
@@ -29,9 +29,10 @@ export function checkBuild(
 ) {
   if (build.mode !== target || build.isPreview !== false || worker.name !== workers[target])
     throw new ReleaseError('Wrong deployment target')
+  const required = workerSecrets(target)
   if (
-    Object.keys(worker.env).length !== officeSecrets.length ||
-    officeSecrets.some((key) => worker.env[key]?.type !== 'secret')
+    Object.keys(worker.env).length !== required.length ||
+    required.some((key) => worker.env[key]?.type !== 'secret')
   )
     throw new ReleaseError('Unexpected Worker bindings')
 }
@@ -62,10 +63,15 @@ export function releasePlan(
     origin = releaseOrigin(target, env.STAGING_ORIGIN ?? '', env.PRODUCTION_ORIGIN ?? '')
   }
 
-  const secrets = publish
-    ? Object.fromEntries(officeSecrets.map((key) => [key, env[key]]))
-    : fixture
-  const { errors, warnings } = preflight(secrets)
+  const source: Record<string, string | undefined> = publish
+    ? env
+    : {
+        ...fixture,
+        TURN_KEY_ID: '0'.repeat(32),
+        TURN_KEY_API_TOKEN: '0'.repeat(64),
+      }
+  const secrets = Object.fromEntries(workerSecrets(target).map((key) => [key, source[key]]))
+  const { errors, warnings } = preflight(secrets, target === 'staging')
   if (errors.length) throw new ReleaseError(errors.join(' '))
   return { target, origin, revision, secrets, warnings, publish } as const
 }
@@ -94,7 +100,7 @@ async function release() {
     if (publish) args.push('--message', 'GitHub ' + revision)
     else args.push('--dry-run')
     const childEnv = { ...process.env }
-    for (const key of officeSecrets) delete childEnv[key]
+    for (const key of allWorkerSecrets) delete childEnv[key]
     if (!publish) {
       delete childEnv.CLOUDFLARE_API_TOKEN
       delete childEnv.CLOUDFLARE_ACCOUNT_ID

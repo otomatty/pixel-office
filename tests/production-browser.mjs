@@ -3,14 +3,16 @@ import { chromium, expect } from '@playwright/test'
 
 // The local Worker does the OAuth exchange and sets the production cookies.
 // Stop at the redirect to Google and supply only the simulated callback.
-export async function smoke(origin, email) {
+export async function smoke(origin, email, staging) {
   const browser = await chromium.launch(chromiumOptions)
   try {
     const page = await browser.newPage({ viewport: { width: 860, height: 590 } })
     const errors = []
     const diagnosticAssets = []
+    let turnRequests = 0
     page.on('request', (request) => {
       const path = new URL(request.url()).pathname
+      if (path === '/api/turn') turnRequests++
       if (path.includes('/diagnostics-')) diagnosticAssets.push(path)
     })
     page.on('pageerror', (error) => errors.push(error.message))
@@ -40,6 +42,23 @@ export async function smoke(origin, email) {
     await button('パフォーマンス診断').click()
     await expect(page.locator('#diagnostics [data-stat=state]')).toHaveText('接続済み')
     expect(diagnosticAssets.some((path) => path.endsWith('.js'))).toBe(true)
+    expect(turnRequests).toBe(0)
+    await expect(button('TURN 接続テスト')).toHaveCount(staging ? 1 : 0)
+    if (staging) {
+      const stat = page.locator('#diagnostics [data-stat=turn]')
+      await expect(stat).toHaveText('未取得')
+      // Use the Worker provider stub, without contacting a live TURN endpoint.
+      const result = await page.evaluate(async () => {
+        const { user } = await (await fetch('/api/session')).json()
+        const response = await fetch('/api/turn', {
+          method: 'POST',
+          headers: { 'X-Pixel-Account': user.id },
+        })
+        const data = await response.json()
+        return response.ok && data.expiresIn > 0 && data.iceServers[0].username === 'test-user'
+      })
+      expect(result).toBe(true)
+    }
     await button('診断を終了').click()
     await button('チャット').click()
     await page.getByPlaceholder('メッセージを入力').fill('本番ビルドの確認')

@@ -154,7 +154,9 @@ export class Store {
   }
 
   logout(token: string) {
-    this.sql.exec('DELETE FROM sessions WHERE token=?', token)
+    return this.sql
+      .exec<{ account: string }>('DELETE FROM sessions WHERE token=? RETURNING account', token)
+      .toArray()[0]?.account
   }
 
   session(token: string) {

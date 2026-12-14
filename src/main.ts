@@ -56,6 +56,7 @@ import type {
   ServerEvent,
   Session,
   Settings,
+  TurnLease,
 } from './types'
 
 const query = new URLSearchParams(location.search)
@@ -64,6 +65,7 @@ const world = $('#world')
 let me: Profile
 let demo = false
 let iceInvalid = false
+let turnEnabled = false
 let iceServers: RTCIceServer[] | undefined
 let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: OfficeMedia
 let others = new Map<string, Player>()
@@ -85,6 +87,7 @@ async function start() {
   demo = session.demo
   iceServers = session.iceServers
   iceInvalid = !!session.iceInvalid
+  turnEnabled = !!session.turnEnabled
   const failure = query.has('denied') ? 'denied' : query.get('auth')
   if (failure || invite || !session.user)
     return login(demo, invite, session.loginReady === false ? 'setup' : failure)
@@ -129,6 +132,9 @@ function initMedia() {
       alert.hidden = false
     },
     iceServers,
+    requestTurn: turnEnabled
+      ? (signal) => api<TurnLease>('turn', 'POST', undefined, signal)
+      : undefined,
   })
 }
 

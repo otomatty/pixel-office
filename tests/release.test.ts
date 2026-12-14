@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { officeSecrets } from '../scripts/preflight'
+import { officeSecrets, turnSecrets } from '../scripts/preflight'
 import { checkBuild, releaseOrigin, releasePlan } from '../scripts/release'
 import { entryScript, verifyOffice } from '../scripts/verify'
 
@@ -14,13 +14,16 @@ test('両環境の公開ジョブで必要な Secrets だけを明示的に受�
     on: { workflow_call: { secrets: unknown } }
   }
   const names = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...officeSecrets]
-  const mapping = Object.fromEntries(names.map((name) => [name, '${{ secrets.' + name + ' }}']))
   for (const target of ['staging', 'production']) {
+    const keys = target === 'staging' ? [...names, ...turnSecrets] : names
+    const mapping = Object.fromEntries(keys.map((name) => [name, '${{ secrets.' + name + ' }}']))
     expect(ci.jobs[target].secrets).toEqual(mapping)
   }
-  expect(deploy.on.workflow_call.secrets).toEqual(
-    Object.fromEntries(names.map((name) => [name, { required: true }])),
-  )
+  expect(deploy.on.workflow_call.secrets).toEqual({
+    ...Object.fromEntries(names.map((name) => [name, { required: true }])),
+    TURN_KEY_ID: { required: false },
+    TURN_KEY_API_TOKEN: { required: false },
+  })
 })
 
 test('公開先は正規化した別々の HTTPS オリジンだけを受け付ける', () => {
@@ -47,6 +50,8 @@ test('ステージングと本番の取り違え、プレビューと公開用�
       GOOGLE_CLIENT_SECRET: secret,
       ADMIN_EMAIL: secret,
       ICE_SERVERS: secret,
+      TURN_KEY_ID: secret,
+      TURN_KEY_API_TOKEN: secret,
     },
   }
   const build = { mode: 'staging', isPreview: false }
@@ -59,6 +64,7 @@ test('ステージングと本番の取り違え、プレビューと公開用�
     {},
     { ...worker.env, LOCAL_DEMO: { type: 'text' } },
     { ...worker.env, ADMIN_EMAIL: { type: 'text' } },
+    { ...worker.env, TURN_KEY_API_TOKEN: { type: 'text' } },
   ]) {
     expect(() => checkBuild('staging', build, { ...worker, env })).toThrow()
   }
@@ -114,9 +120,13 @@ test('別の環境や古い版、デモ有効、認証設定漏れや転送先�
     ...changedHeaders.map((values) =>
       Response.json(session, { headers: { ...headers, ...values } }),
     ),
-    ...[{ demo: true }, { user: {} }, { loginReady: false }, { iceServers: [] }].map((values) =>
-      Response.json({ ...session, ...values }, { headers }),
-    ),
+    ...[
+      { demo: true },
+      { user: {} },
+      { loginReady: false },
+      { iceServers: [] },
+      { turnEnabled: true },
+    ].map((values) => Response.json({ ...session, ...values }, { headers })),
   ])
     await expect(verify({ '/api/session': response })).rejects.toThrow()
   await expect(
@@ -131,7 +141,7 @@ test('別の環境や古い版、デモ有効、認証設定漏れや転送先�
   ).rejects.toThrow()
 })
 
-test('公開操作は最新の main を検証するジョブに限定し、Worker には4項目だけを渡す', () => {
+test('公開操作を main に限定し、TURN キーをステージングにだけ渡す', () => {
   const env = {
     GITHUB_ACTIONS: 'true',
     GITHUB_REF: 'refs/heads/main',
@@ -167,4 +177,16 @@ test('公開操作は最新の main を検証するジョブに限定し、Worke
   expect(dry.origin).toBe('')
   expect(JSON.stringify(dry)).not.toContain('example-secret')
   expect(JSON.stringify(dry)).not.toContain('test-token')
+  const turn = { TURN_KEY_ID: '1'.repeat(32), TURN_KEY_API_TOKEN: 'a'.repeat(64) }
+  expect(() => releasePlan('staging', '--publish', env)).toThrow()
+  expect(() =>
+    releasePlan('staging', '--publish', { ...env, TURN_KEY_ID: turn.TURN_KEY_ID }),
+  ).toThrow()
+  const stage = releasePlan('staging', '--publish', { ...env, ...turn })
+  expect(stage.secrets).toMatchObject(turn)
+  expect(stage.secrets).not.toHaveProperty('CLOUDFLARE_API_TOKEN')
+  expect(publish(turn).secrets).toEqual(publish({}).secrets)
+  expect(JSON.stringify(releasePlan('staging', '--dry-run', turn))).not.toContain(
+    turn.TURN_KEY_API_TOKEN,
+  )
 })
