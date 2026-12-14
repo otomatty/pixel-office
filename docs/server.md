@@ -22,6 +22,8 @@ GitHub Actions を利用する場合は[ステージングと本番のリリー�
 | ADMIN_EMAIL | 最初の管理者の Google アカウントの正確なメールアドレス |
 | ICE_SERVERS | [通話用のサーバー](media.md)の JSON 配列を文字列化したもの。直接接続のみなら文字列 `"[]"` |
 
+上の4項目は本番用です。ステージング専用のビルドには、さらに [TURN のキー ID と秘密値](deployment.md#初回設定) が必要です。開発用デモでは発行できません。
+
 3. [設定ファイルの検査](release.md#公開先を準備する)と `bun run test:production --browser` を実行し、`bunx cf deploy --prebuilt --dry-run` でアップロードを伴わない確認をします。公開する場合は対象の Cloudflare アカウントにログインし、権限と公開先を確認のうえ、`bunx cf deploy --prebuilt --secrets-file /path/to/secrets.json` を実行します。アプリと API を同一オリジンで提供してください。
 4. `ADMIN_EMAIL` のアカウントでログインします。管理者のいないオフィスでのみ、指定アドレスが管理者になります。値を変更しても既存管理者は交代しません。通常の管理画面から管理者を削除することはできません。
 5. 管理者が招待先のメールアドレスを登録し、リンクを本人に渡します。メールの自動送信はありません。招待中のメールアドレスを検索すると、リンクを再表示したり招待を取り消したりできます。公開環境のリンクは全員共通で、リンク自体には入室権限がありません。Google が検証済みとしたアドレスを小文字化して招待先と照合し、初回ログイン時に Google の利用者 ID と紐付けます。以降は両方の一致を要求します。社内ドメインだけでの入室はできません。アドレスが変わった場合は旧メンバーを削除して再招待します。
@@ -49,7 +51,8 @@ GitHub Actions を利用する場合は[ステージングと本番のリリー�
 
 | 経路 | 用途 |
 |---|---|
-| GET /api/session | 利用者または null、デモかどうか、ログイン後のみ通話の接続先を返す |
+| GET /api/session | 利用者または null、デモかどうか、ログイン後のみ固定の接続先と TURN 発行機能の有無を返す |
+| POST /api/turn | 入室中の本人にだけ [期限付きの接続先](media.md#cloudflare-turn)を返す。同一オリジン、セッション Cookie、`X-Pixel-Account` と接続中の WebSocket を照合。応答は `iceServers` と残り秒数 `expiresIn`、キャッシュ禁止 |
 | GET /api/login、GET /api/callback | 認証開始と認証後の復帰 |
 | POST /api/logout | 現在のセッションを無効化 |
 | PATCH /api/profile | 表示名、アバター、設定の更新 |

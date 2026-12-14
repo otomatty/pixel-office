@@ -3,6 +3,7 @@ import { DurableObject } from 'cloudflare:workers'
 import type { Profile, Session } from '../src/types'
 import { cookie, googleIdentity, redirect, startGoogle } from './google'
 import { Room } from './room'
+import { turnKey, TurnIssuer } from './turn'
 import { day, sessionLifetime } from './store'
 import { readProfileBody, validAvatar, validSettings } from './validation'
 
@@ -33,6 +34,8 @@ export class Office extends DurableObject<Env> {
   private room = new Room(this.ctx)
   private store = this.room.store
   private demo = localDemo(this.env)
+  private relay = new TurnIssuer()
+  private relayKey = this.demo ? undefined : turnKey(this.env)
   private cookieKey = this.demo ? 'pixel-demo' : '__Host-pixel'
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -51,7 +54,8 @@ export class Office extends DurableObject<Env> {
       loginReady: this.demo || loginConfigured(this.env),
     }
     if (user) {
-      const ice = parseIce(this.env.ICE_SERVERS)
+      if (this.relayKey) data.turnEnabled = true
+      const ice = parseIce(this.env.ICE_SERVERS, this.env.TURN_KEY_API_TOKEN)
       if (!ice) data.iceInvalid = true
       else if (ice.length) data.iceServers = ice
     }
@@ -63,7 +67,8 @@ export class Office extends DurableObject<Env> {
 
   private endSession(token: string) {
     if (!token) return
-    this.store.logout(token)
+    const id = this.store.logout(token)
+    if (id) this.relay.forget(id)
     for (const peer of this.room.peers.values()) {
       if (peer.token === token) this.room.revoke(peer.player.id)
     }
@@ -181,6 +186,18 @@ export class Office extends DurableObject<Env> {
     }
     if (!session || !user) return error(401, 'ログインしてください。')
 
+    if (path === '/api/turn' && method === 'POST') {
+      if (!this.relayKey) return error(404, 'TURN は設定されていません。')
+      const peer = this.room.peers.get(user.id)
+      if (!expected || !peer || peer.token !== token)
+        return error(403, '入室してから通話を開始してください。')
+      const lease = await this.relay.issue(user.id, this.relayKey)
+      // A logout, removal or replacement socket may have arrived during the fetch.
+      if (!this.store.session(token)) return error(401, 'ログインしてください。')
+      if (this.room.peers.get(user.id) !== peer) return error(403, '入室状態を確認してください。')
+      if (!lease) return error(503, '通話の中継サーバーを利用できません。')
+      return json(lease)
+    }
     if (path === '/api/ws' && method === 'GET') {
       if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return error(426, 'WebSocket 接続が必要です。')
@@ -231,6 +248,7 @@ export class Office extends DurableObject<Env> {
     if (path.startsWith('/api/members/') && method === 'DELETE') {
       const id = path.slice('/api/members/'.length)
       if (!this.store.remove(id)) return error(404, '削除できるメンバーが見つかりません。')
+      this.relay.forget(id)
       this.room.revoke(id)
       return json({ ok: true })
     }

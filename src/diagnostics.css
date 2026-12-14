@@ -90,6 +90,14 @@
   font-size: 11px;
   color: #655f70;
 }
+#diagnostics .relay-test {
+  border-bottom: 1px solid #dcd9cc;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+}
+#diagnostics .relay-test button {
+  margin: 0;
+}
 @media (min-width: 540px) {
   #ui:has(#diagnostics) #videos {
     max-width: calc(100vw - 3 * var(--edge) - 284px);
