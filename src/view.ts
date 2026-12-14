@@ -138,6 +138,12 @@ export class OfficeView {
         this.scene.add(member.group)
       }
     }
+    this.positionsChanged()
+  }
+
+  // Characters reference the live roster. Movement only needs a new frame,
+  // not another avatar comparison and DOM update for every member.
+  positionsChanged() {
     if (this.destination && this.occupied(this.destination)) {
       this.releaseSeat()
       tip('選んだ席に別のメンバーが座りました。')

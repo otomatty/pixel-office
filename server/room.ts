@@ -68,7 +68,11 @@ export class Room {
   }
 
   private broadcast(event: ServerEvent, skip?: WebSocket) {
-    for (const { socket } of this.peers.values()) if (socket !== skip) send(socket, event)
+    // Every recipient gets the same public payload. Encode it only once.
+    const payload = JSON.stringify(event)
+    for (const { socket } of this.peers.values()) {
+      if (socket !== skip && socket.readyState === WebSocket.OPEN) socket.send(payload)
+    }
   }
 
   connect(user: Profile, token: string, expires: number) {
@@ -148,12 +152,20 @@ export class Room {
   private update(peer: Peer, input: Changes) {
     const { player, socket } = peer
     const patch = sanitizePatch(player, input)
-    if (!patch || Object.keys(patch).length === 0) return
+    if (!patch) return
     if (patch.share && !this.shareAvailable(peer)) {
       patch.share = false
       send(socket, { type: 'update', id: player.id, patch: { share: false } })
       send(socket, { type: 'error', message: '別のメンバーが画面を共有しています。' })
     }
+    // Keep the two coordinates together, including when only one axis moved.
+    // A seat release and enforced media stops are changes in their own right.
+    const moved = patch.x !== undefined && (patch.x !== player.x || patch.z !== player.z)
+    for (const key of Object.keys(patch) as (keyof Changes)[]) {
+      if (moved && (key === 'x' || key === 'z')) continue
+      if (player[key] === patch[key]) delete patch[key]
+    }
+    if (!Object.keys(patch).length) return
     Object.assign(player, patch)
     if (patch.presence || patch.avatar || Date.now() - peer.saved >= 10_000) {
       this.store.checkpoint(player)

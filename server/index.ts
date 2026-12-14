@@ -35,6 +35,15 @@ export class Office extends DurableObject<Env> {
   private demo = localDemo(this.env)
   private cookieKey = this.demo ? 'pixel-demo' : '__Host-pixel'
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    // An idle office can stay hibernated. Only this exact heartbeat bypasses
+    // application code. Alarms and normal messages still enforce expiration.
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
+    )
+  }
+
   private session(user?: Profile) {
     const data: Session = {
       user: user ?? null,

@@ -11,6 +11,7 @@ const required = new Set([
   'src/camera.ts',
   'src/navigation.ts',
   'src/proximity.ts',
+  'src/media-policy.ts',
 ])
 let hit = 0
 let found = 0
