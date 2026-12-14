@@ -92,11 +92,22 @@ test('全ての機器をオフにした場合や集中中は相手の距離や�
       return 'other'
     },
   }
+  // With all devices off even outgoingTo would short-circuit before reading
+  // a listener. Observe the iteration itself to catch a redundant second pass.
+  const group = [other]
+  let passes = 0
+  const iterate = group[Symbol.iterator].bind(group)
+  group[Symbol.iterator] = () => {
+    passes++
+    return iterate()
+  }
   for (const user of [
     { ...self, audio: false, video: false, share: false },
     { ...self, presence: 'focus' as const },
   ]) {
-    expect(planUploads(user, [other]).audience.size).toBe(0)
+    passes = 0
+    expect(planUploads(user, group).audience.size).toBe(0)
+    expect(passes).toBe(1)
     expect(reads).toBe(0)
   }
   expect(planUploads(self, [other]).audience.size).toBe(1)

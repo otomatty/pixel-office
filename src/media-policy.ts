@@ -30,8 +30,8 @@ export function planUploads(self: Player, others: Player[], connection?: Connect
       if (sent.share) screens++
     }
   }
-  const limited =
-    connection?.saveData || ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? '')
+  const type = connection?.effectiveType
+  const limited = connection?.saveData || type === 'slow-2g' || type === '2g' || type === '3g'
   const tier = (count: number) => (count > 8 ? 2 : limited || count > 4 ? 1 : 0)
   return {
     people,

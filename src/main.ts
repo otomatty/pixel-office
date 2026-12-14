@@ -2,35 +2,31 @@ import '@fontsource/pixelify-sans/latin-700.css'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
 import {
-  ArrowRight,
-  BellRing,
   ChevronDown,
   CircleHelp,
   Crosshair,
   DoorOpen,
   MessageSquareText,
-  Mic,
-  MicOff,
   Minus,
-  MonitorUp,
   Plus,
   Settings as Cog,
   Smile,
   Users,
-  Video,
-  VideoOff,
-  Volume2,
 } from 'lucide'
 import type { OfficeView } from './view'
-import { supportsFloor, unavailable } from './readiness'
+import { supportsFloor } from './readiness'
+import { floorUnavailable, login, prepareEntry, welcome } from './entry'
 import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
 import { distance } from './proximity'
-import { canWalk } from './layout'
+import { renderControls, renderVideos } from './call-ui'
+import { openMembers, renderMembers, renderAudience, showKnock } from './members'
+import { SettingsQueue } from './settings'
+import { approachPlayer, reactions } from './room-policy'
 import { demoTeam } from './demo'
 import { loadAvatars } from './avatar'
-import { admin, deviceFields, editAvatar, help, loadDevices, showSettings } from './forms'
+import { admin, editAvatar, help, loadDevices, showSettings } from './forms'
 import {
   $,
   action,
@@ -72,6 +68,7 @@ let view: OfficeView | undefined, socket: OfficeSocket | undefined, media: Offic
 let others = new Map<string, Player>()
 let chat: OfficeChat | undefined
 let team: Player[] = []
+let settings: SettingsQueue
 let settingsTimer = 0
 let meterTimer = 0
 let remoteFrame = 0
@@ -81,60 +78,6 @@ let generation = 0
 let loggingOut = false
 let knock: { from: string; dismiss: () => void } | undefined
 
-function welcome(title: string, body: string) {
-  ui.innerHTML = `<section class="welcome surface">${brand}<h1>${title}</h1>${body}</section>`
-}
-function login(reason?: string | null) {
-  const messages = new Map([
-    [
-      'setup',
-      ['ログインの準備中です', '管理者に Google ログインと初回管理者の設定を依頼してください。'],
-    ],
-    [
-      'denied',
-      [
-        'オフィスに入れません',
-        '管理者に招待を依頼するか、招待されたアカウントでログインしてください。',
-      ],
-    ],
-    [
-      'cancelled',
-      [
-        'ログインをキャンセルしました',
-        '入室するには、もう一度 Google アカウントを選択してください。',
-      ],
-    ],
-    [
-      'failed',
-      [
-        'ログインを完了できませんでした',
-        '認証の期限切れや通信エラーの可能性があります。もう一度お試しください。',
-      ],
-    ],
-  ])
-  const [title, message] = messages.get(reason ?? '') ?? [
-    invite ? 'オフィスに招待されました' : 'オフィスにログイン',
-    '招待されたメールアドレスでログインしてください。',
-  ]
-  const link = '/api/login' + (invite ? '?invite=' + encodeURIComponent(invite) : '')
-  welcome(
-    title,
-    `
-    <div class="office-host">${escape(location.host)}</div>
-    <p>${message}</p>
-    ${
-      reason === 'setup'
-        ? '<a class="btn full" href="/">再読み込み</a>'
-        : `<a class="btn primary full" href="${link}">${demo ? 'デモにログイン' : 'Google でログイン'} ${icon(ArrowRight)}</a>`
-    }
-    <details class="privacy"><summary>利用ルールとデータの扱い</summary>
-      <p>招待制のオフィスです。録音・録画は禁止です。Google の確認済みメールアドレス、ユーザー ID、表示名をアカウントに使用します。</p>
-      <p>見た目、設定、最後の位置と在席状況を保存します。チャットはメンバー全員が読め、30日間保存されます。</p>
-      <p>アプリは通話や画面共有を保存しません。端末間で直接接続すると、相手に IP アドレスが伝わる場合があります。</p>
-    </details>`,
-  )
-}
-
 async function start() {
   const session = await api<Session>('session')
   demo = session.demo
@@ -142,11 +85,20 @@ async function start() {
   iceInvalid = !!session.iceInvalid
   const failure = query.has('denied') ? 'denied' : query.get('auth')
   if (failure || invite || !session.user)
-    return login(session.loginReady === false ? 'setup' : failure)
+    return login(demo, invite, session.loginReady === false ? 'setup' : failure)
   await loadAvatars()
   me = session.user
   bindAccount(me.id, () => lost(4001))
-  confirmedSettings = { ...me.settings }
+  settings = new SettingsQueue(
+    me.settings,
+    (snapshot) => api('profile', 'PATCH', { settings: snapshot }),
+    (previous) => {
+      view?.refresh()
+      for (const kind of ['mic', 'camera'] as const) {
+        if (previous[kind] !== me.settings[kind]) void media.switchDevice(kind, me.settings[kind])
+      }
+    },
+  )
   if (!supportsFloor()) return floorUnavailable()
   if (me.first) openAvatar()
   else if (demo && !query.has('ready')) await enter()
@@ -161,15 +113,6 @@ function openAvatar() {
       roster()
     } else prepare()
   })
-}
-function floorUnavailable() {
-  welcome(
-    'フロアを表示できません',
-    `
-    <p>3D オフィスには WebGL 2 が必要です。PC の Chrome または Edge を最新版に更新し、ブラウザのグラフィック アクセラレーションを有効にして再起動してください。</p>
-    ${action('reload', '再読み込み', '再読み込み', 'btn primary full')}
-    ${action('logout', 'ログアウト', 'ログアウト', 'row center')}`,
-  )
 }
 function initMedia() {
   media = new OfficeMedia({
@@ -188,37 +131,7 @@ function initMedia() {
 
 function prepare() {
   if (!media) initMedia()
-  const limits = [
-    ...new Set((['mic', 'camera', 'share'] as const).map(unavailable).filter(Boolean)),
-  ]
-  welcome(
-    '入室の準備',
-    `
-    <div class="person">${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}</div>
-    ${iceInvalid ? '<p class="warning">通話の中継設定に問題があります。直接接続できない相手には音声・映像が届きません。管理者にご連絡ください。</p>' : ''}
-    ${limits.length ? '<p class="warning">' + limits.join(' ') + ' チャットは利用できます。</p>' : ''}
-    <div id="preview"></div>
-    <div class="device-check">${action('mic', 'マイクをオン', '')}${action('camera', 'カメラをオン', '')}<meter aria-label="マイク入力" min="0" max="1" value="0"></meter>${action('speaker', 'テスト音を再生', icon(Volume2, 17) + ' テスト音', 'btn small')}</div>
-    <p id="device-error" role="alert" class="warning" hidden></p>
-    ${deviceFields}
-    <label class="field">在席状況<select name="presence">${Object.entries(presenceNames)
-      .map(([k, label]) => '<option value="' + k + '">' + label + '</option>')
-      .join('')}</select></label>
-    <p>マイク・カメラはブラウザで許可すると使えます。8 m 以内の人に届きます。録音・録画は禁止です。</p>
-    ${action('enter', 'オフィスに入る', 'オフィスに入る ' + icon(ArrowRight), 'btn primary full')}
-    ${action('logout', 'ログアウト', 'ログアウト', 'row center')}`,
-  )
-  for (const kind of ['camera', 'mic'] as const) {
-    const select = $<HTMLSelectElement>('select[name=' + kind + ']', ui)
-    select.onchange = () => {
-      $('#device-error').hidden = true
-      me.settings[kind] = select.value
-      void media.switchDevice(kind, select.value)
-    }
-  }
-  const presence = $<HTMLSelectElement>('select[name=presence]')
-  presence.value = me.presence
-  presence.onchange = () => setPresence(presence.value as Presence)
+  prepareEntry(me, media, iceInvalid, setPresence)
   mediaChanged()
 }
 function hud() {
@@ -299,6 +212,7 @@ async function enter(save = false) {
 }
 function stop() {
   generation++
+  settings.leave()
   clearInterval(meterTimer)
   clearTimeout(settingsTimer)
   clearTimeout(remoteFrame)
@@ -338,7 +252,7 @@ function lost(code: number) {
   media.leave()
   others.clear()
   roster()
-  renderVideos()
+  renderVideos(me, others, media)
   $('#network').hidden = false
   $('#network').textContent = '再接続中…'
   $('.link-state').classList.remove('live')
@@ -399,14 +313,14 @@ function receive(event: ServerEvent) {
       }
       const player = others.get(event.id)
       if (!player) return
-      const nearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
+      const nearby = distance(me, player) < 8
       Object.assign(player, event.patch)
       if (knock?.from === player.id && player.presence !== 'ok') knock.dismiss()
       // Merge concurrent position packets before updating 3D and audio. Media
       // switches and crossing the audible boundary still take effect immediately.
       const urgent =
         event.patch.presence || ['seat', 'audio', 'video', 'share'].some((k) => k in event.patch)
-      const nowNearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
+      const nowNearby = distance(me, player) < 8
       if (urgent || nearby !== nowNearby) mix()
       if ('speaking' in event.patch || event.patch.presence) view?.updateStatus(player)
       if (event.patch.avatar) view?.sync(team)
@@ -451,7 +365,7 @@ function roster() {
   view?.sync(team)
   updateMembers()
   mix()
-  if (view) renderVideos()
+  if (view) renderVideos(me, others, media)
 }
 function mix() {
   if (socket?.connected) media.update(me, [...others.values()], me.settings.yaw)
@@ -459,39 +373,8 @@ function mix() {
 }
 function updateAudience() {
   if (!view) return
-  const button = $('#audience')
   const sending = !!socket?.connected && me.presence === 'ok' && (me.audio || me.video || me.share)
-  button.hidden = !sending
-  const listing = panel.dataset.page === 'members'
-  if (sending) {
-    const label = '配信対象 ' + media.audience.size + '人'
-    const span = $('span', button)
-    if (span.textContent !== label) span.textContent = label
-  }
-  if (!listing) return
-  for (const player of others.values()) {
-    const sent = sending ? media.audience.get(player.id) : undefined
-    const labels = []
-    if (sent?.audio) labels.push('音声')
-    if (sent?.video) labels.push('カメラ')
-    if (sent?.share) labels.push('画面')
-    const info = document.getElementById('range-' + player.id)
-    if (!info) continue
-    const metres = distance(me, player)
-    const available = me.presence === 'ok' && player.presence === 'ok'
-    const status = labels.length
-      ? labels.join('・') + 'の配信対象'
-      : !available
-        ? '通話停止中'
-        : metres >= 8
-          ? '通話範囲外'
-          : sending
-            ? '配信対象外'
-            : '通話範囲内'
-    const text = (Math.floor(metres * 10) / 10).toFixed(1) + ' m ・ ' + status
-    if (info.textContent !== text) info.textContent = text
-    info.classList.toggle('receiving', !!labels.length)
-  }
+  renderAudience(me, others, sending ? media.audience : undefined)
 }
 function flags() {
   return {
@@ -501,39 +384,20 @@ function flags() {
   }
 }
 function mediaChanged() {
+  const patch = flags()
   const changed =
-    me.audio !== media.mic ||
-    me.video !== media.camera ||
+    me.audio !== patch.audio ||
+    me.video !== patch.video ||
     me.share !== media.sharing ||
-    me.speaking !== media.speaking.has(me.id)
-  Object.assign(me, flags(), { share: media.sharing })
+    me.speaking !== patch.speaking
+  Object.assign(me, patch, { share: media.sharing })
   if (view && changed) {
-    socket?.send({ type: 'update', patch: flags() })
+    socket?.send({ type: 'update', patch })
     view.updateStatus(me)
   }
-  const controls = [
-    ['mic', media.mic, media.mic ? 'マイクをオフ' : 'マイクをオン', media.mic ? Mic : MicOff],
-    [
-      'camera',
-      media.camera,
-      media.camera ? 'カメラをオフ' : 'カメラをオン',
-      media.camera ? Video : VideoOff,
-    ],
-    ['share', media.share, media.share ? '画面共有を停止' : '画面共有を開始', MonitorUp],
-  ] as const
-  for (const [kind, on, title, image] of controls) {
-    const btn = $<HTMLButtonElement>('[data-action=' + kind + ']', ui)
-    if (!btn) continue
-    btn.setAttribute('aria-label', title)
-    btn.setAttribute('aria-pressed', String(on))
-    const reason = !on && unavailable(kind)
-    btn.disabled = !!reason
-    btn.title = reason || title
-    btn.innerHTML = icon(image, 24)
-    btn.classList.toggle('active', on)
-  }
+  renderControls(media)
   if (view) {
-    renderVideos()
+    renderVideos(me, others, media)
     updateAudience()
   } else if ($('#preview')) {
     const meter = $<HTMLMeterElement>('meter', ui)
@@ -547,98 +411,9 @@ function mediaChanged() {
     void loadDevices(me.settings, ui)
   }
 }
-function renderVideos() {
-  const strip = $('#videos')
-  const visible = new Set<MediaStream>()
-  function attach(stream: MediaStream | undefined, p: Player, screen: boolean) {
-    if (!stream) return
-    visible.add(stream)
-    const current = [...strip.querySelectorAll('video')].find((el) => el.srcObject === stream)
-    const tile = current?.closest('button') ?? document.createElement('button')
-    if (!current) {
-      tile.className = screen ? 'tile screen' : 'tile'
-      const player = video(stream, p === me ? 'local-video' : 'remote-video')
-      // A negotiated WebRTC track can be live and unmuted before the first
-      // frame arrives. Don't present an empty or clickable tile in that state.
-      if (p !== me) {
-        tile.hidden = true
-        player.onloadeddata = () => {
-          tile.hidden = false
-        }
-      }
-      tile.append(player, document.createElement('span'))
-      strip.append(tile)
-      if (tile.hidden) void player.play().catch(() => {})
-    }
-    const title = p.name + (screen ? ' の画面' : '')
-    tile.lastChild!.textContent =
-      p.name + (screen ? (p === me && !media.sharing ? '・確認中' : '・画面共有') : '')
-    if (panel.dataset.page === 'video' && panel.querySelector('video')?.srcObject === stream) {
-      $('h2', panel).textContent = title
-      panel.setAttribute('aria-label', title)
-    }
-    tile.onclick = () => {
-      openPanel('video', title, '', true)
-      $('section', panel).append(video(stream))
-    }
-  }
-  attach(media.screen, me, true)
-  attach(media.preview, me, false)
-  for (const [id, streams] of media.streams) {
-    const player = others.get(id)
-    if (player) {
-      attach(streams.share, player, true)
-      attach(streams.camera, player, false)
-    }
-  }
-  for (const el of strip.querySelectorAll('video'))
-    if (!visible.has(el.srcObject as MediaStream)) el.parentElement?.remove()
-  if (
-    panel.dataset.page === 'video' &&
-    !visible.has($<HTMLVideoElement>('video', panel).srcObject as MediaStream)
-  )
-    closePanel()
-}
-// Keep the editor and camera on the latest local values. Queue immutable
-// snapshots in submission order; an acknowledgement never rewrites the view.
-let settingsQueue = Promise.resolve()
-let confirmedSettings: Settings | undefined
-let latestSave = 0
-
-function applySettings(next: Settings) {
-  const previous = { ...me.settings }
-  Object.assign(me.settings, next)
-  view?.refresh()
-  for (const kind of ['mic', 'camera'] as const) {
-    if (previous[kind] !== next[kind]) void media.switchDevice(kind, next[kind])
-  }
-}
-
 function saveSettings(draft: Settings) {
   clearTimeout(settingsTimer)
-  const session = generation
-  const revision = ++latestSave
-  const snapshot = { ...draft }
-  if (draft !== me.settings) applySettings(snapshot)
-  const write = settingsQueue.then(async () => {
-    try {
-      await api('profile', 'PATCH', { settings: snapshot })
-      confirmedSettings = snapshot
-    } catch (error) {
-      if (session === generation && revision === latestSave && confirmedSettings) {
-        // Preserve direct camera or device changes made while waiting for the response.
-        const restored = { ...me.settings }
-        for (const key of Object.keys(snapshot) as (keyof Settings)[]) {
-          if (restored[key] === snapshot[key])
-            Object.assign(restored, { [key]: confirmedSettings[key] })
-        }
-        applySettings(restored)
-      }
-      throw error
-    }
-  })
-  settingsQueue = write.catch(() => {})
-  return write
+  return settings.save(draft)
 }
 function setPresence(presence: Presence) {
   me.presence = presence
@@ -671,139 +446,44 @@ function presencePopup() {
       .join('') + '<p>集中中・離席では通話とノックが止まります</p>'
 }
 function members(id?: string) {
-  openPanel(
-    'members',
-    'メンバー',
-    `
-    <input type="search" id="find-person" placeholder="名前で検索" aria-label="名前で検索">
-    <p>通話範囲は「話しかけてOK」の人同士で8 m 未満です。配信対象は距離と在席状況から決まり、実際の受信状況とは異なる場合があります。</p>
-    <div id="people"></div><p id="no-match" hidden>該当するメンバーはいません</p>`,
-  )
-  $('#find-person').oninput = filterMembers
-  if (id) panel.dataset.selected = id
-  else delete panel.dataset.selected
+  openMembers(id)
   updateMembers()
 }
-function filterMembers() {
-  const query = $<HTMLInputElement>('#find-person').value.trim().toLowerCase()
-  let count = 0
-  for (const row of document.querySelectorAll<HTMLElement>('#people .person')) {
-    row.hidden = !row.dataset.name?.includes(query)
-    if (!row.hidden) count++
-  }
-  $('#no-match').hidden = count > 0
-}
+
 function updateMembers() {
   if (panel.dataset.page !== 'members') return
-  const selected = panel.dataset.selected
-  const list = $('#people')
-  list.replaceChildren()
-  for (const p of [...team].sort((a, b) => Number(b.id === selected) - Number(a.id === selected))) {
-    const row = document.createElement('div')
-    row.dataset.name = p.name.toLowerCase()
-    row.className = 'person' + (p.id === selected ? ' chosen' : '')
-    row.innerHTML =
-      portrait(p.avatar) +
-      '<div class="grow">' +
-      escape(p.name) +
-      (p === me ? '（自分）' : '') +
-      badge(p.presence) +
-      '</div>'
-    if (p !== me) {
-      if (others.has(p.id)) {
-        const info = document.createElement('small')
-        info.className = 'range'
-        info.id = 'range-' + p.id
-        $('.grow', row).append(info)
-      }
-      row.insertAdjacentHTML(
-        'beforeend',
-        action('knock', 'ノック', icon(BellRing, 16) + ' ノック', 'btn small'),
-      )
-      const knock = $<HTMLButtonElement>('button', row)
-      knock.disabled = me.presence !== 'ok' || p.presence !== 'ok'
-      knock.onclick = () => {
-        if (p.id.startsWith('demo-')) {
-          view?.react(p.id, '👋')
-          tip('デモメンバーが手を振りました')
-        } else transmit({ type: 'knock', to: p.id })
-        closePanel()
-      }
-    }
-    list.append(row)
-  }
-  filterMembers()
+  renderMembers(me, team, others, (p) => {
+    if (p.id.startsWith('demo-')) {
+      view?.react(p.id, '👋')
+      tip('デモメンバーが手を振りました')
+    } else transmit({ type: 'knock', to: p.id })
+  })
   updateAudience()
-  if (demo && !others.size)
-    list.insertAdjacentHTML(
-      'beforeend',
-      '<p>デモメンバーを表示中です。別のブラウザで入室すると、実際のメンバーだけが表示されます。</p>',
-    )
 }
 function incomingKnock(id: string) {
   const p = others.get(id)
   if (!p || p.presence !== 'ok' || me.presence !== 'ok') return
   knock?.dismiss()
-  const text = p.name + ' さんが呼んでいます'
-  const title = document.title
-  const deadline = Date.now() + 30000
-  let notification: Notification | undefined
-  if (document.hidden) document.title = 'ノックが届きました ｜ ' + title
-  if (document.hidden && window.Notification?.permission === 'granted') {
-    try {
-      notification = new Notification('pixel-office', { body: text, tag: 'knock' })
-      notification.onclick = () => window.focus()
-    } catch {}
-  }
-  const box = $('#knocks')
-  box.innerHTML =
-    '<div class="surface knock" role="status">' +
-    icon(BellRing) +
-    escape(text) +
-    action('go', '行く', '行く', 'btn small primary') +
-    action('later', 'あとで', 'あとで', 'btn small') +
-    '</div>'
-  function clearNotice() {
-    notification?.close()
-    notification = undefined
-    document.title = title
-  }
-  function onVisibility() {
-    if (Date.now() >= deadline) dismiss()
-    else if (!document.hidden) clearNotice()
-  }
-  function dismiss() {
-    clearTimeout(timer)
-    document.removeEventListener('visibilitychange', onVisibility)
-    clearNotice()
-    box.replaceChildren()
-    knock = undefined
-  }
-  const timer = window.setTimeout(dismiss, 30000)
-  knock = { from: id, dismiss }
-  document.addEventListener('visibilitychange', onVisibility)
-  $('[data-action=later]', box).onclick = dismiss
-  $('[data-action=go]', box).onclick = () => {
-    dismiss()
-    if (Date.now() >= deadline) return tip('ノックの有効時間が過ぎました')
-    const target = others.get(id)
-    if (!target) return tip('相手は退出しました')
-    if (target.presence !== 'ok') return tip('相手は応答できません')
-    for (const radius of [1.25, 2, 2.75]) {
-      for (let i = 0; i < 12; i++) {
-        const x = target.x + radius * Math.cos((i * Math.PI) / 6),
-          z = target.z + radius * Math.sin((i * Math.PI) / 6)
-        if (!canWalk(x, z) || team.some((p) => p !== me && Math.hypot(p.x - x, p.z - z) < 1.1))
-          continue
-        view?.relocate(x, z)
-        transmit({ type: 'update', patch: { x, z } })
-        view?.sync(team)
-        mix()
-        return
-      }
-    }
-    tip('相手の近くに移動できる場所がありません')
-  }
+  knock = showKnock(
+    p,
+    () => {
+      const target = others.get(id)
+      if (!target) return tip('相手は退出しました')
+      if (target.presence !== 'ok') return tip('相手は応答できません')
+      const point = approachPlayer(
+        target,
+        team.filter((p) => p !== me),
+      )
+      if (!point) return tip('相手の近くに移動できる場所がありません')
+      view?.relocate(point.x, point.z)
+      transmit({ type: 'update', patch: point })
+      view?.sync(team)
+      mix()
+    },
+    () => {
+      knock = undefined
+    },
+  )
 }
 async function dispatch(id: string) {
   if (panel.dataset.page === id && ['chat', 'settings', 'members', 'help'].includes(id))
@@ -864,7 +544,7 @@ async function dispatch(id: string) {
       welcome('ログアウトしています…', '')
       try {
         await api('logout', 'POST')
-        if (session === generation) login()
+        if (session === generation) login(demo, invite)
       } catch {
         if (session === generation)
           welcome(
@@ -914,7 +594,7 @@ async function dispatch(id: string) {
     case 'reactions':
       if (popup.className === 'surface reactions') return closePopup()
       popup.className = 'surface reactions'
-      popup.innerHTML = ['👋', '👍', '❤️', '👏', '🎉', '☕', '😂', '💡']
+      popup.innerHTML = reactions
         .map((emoji) => action('react-' + emoji, emoji, emoji, 'bare'))
         .join('')
       break

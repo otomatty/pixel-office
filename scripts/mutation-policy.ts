@@ -17,11 +17,13 @@ export const minimumScore: Record<string, number> = {
   'server/google.ts': 90,
   'server/validation.ts': 90,
   'server/store.ts': 90,
-  'server/room.ts': overallMinimum,
-  'src/camera.ts': overallMinimum,
-  'src/navigation.ts': overallMinimum,
+  'server/room.ts': 95,
+  'src/room-policy.ts': 90,
+  'src/camera.ts': 90,
+  'src/navigation.ts': 90,
   'src/proximity.ts': 95,
   'src/media-policy.ts': 90,
+  'src/settings.ts': 90,
 }
 
 export function mutationTargets(changed?: string[]) {

@@ -104,3 +104,12 @@ test('ICE URL はホスト全体と各ラベルの長さを検証し、末尾の
     expect(parseIce(JSON.stringify([{ urls: [invalid] }]))).toBeUndefined()
   }
 })
+
+test('STUN と TURN の大文字小文字を区別せず、STUN ホスト名に turn が含まれても認証情報を転送しない', () => {
+  const urls = ['STUN:turn:3478', 'StUnS:turns:443']
+  const auth = { username: 'name', credential: 'temporary' }
+  expect(parseIce(JSON.stringify([{ urls, ...auth }]))).toEqual([{ urls }])
+  const relay = { urls: ['TURNS:example.org?transport=tcp'], ...auth }
+  expect(parseIce(JSON.stringify([relay]))).toEqual([relay])
+  expect(parseIce(JSON.stringify([{ urls: relay.urls }]))).toBeUndefined()
+})

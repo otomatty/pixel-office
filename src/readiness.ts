@@ -1,4 +1,5 @@
-export type Device = 'mic' | 'camera' | 'share'
+export const slots = ['mic', 'camera', 'share'] as const
+export type Device = (typeof slots)[number]
 export const devices = { mic: 'マイク', camera: 'カメラ', share: '画面共有' }
 
 export function deviceError(kind: Device, error: unknown) {

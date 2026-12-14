@@ -15,53 +15,57 @@ export function loginConfigured(env: Partial<Env>) {
   )
 }
 
-function validIceUrl(value: unknown) {
-  if (typeof value !== 'string') return false
+function iceScheme(value: unknown) {
+  if (typeof value !== 'string') return
   const match =
-    /^(stuns?|turns?):(\[[\da-f:.]+\]|[a-z\d.-]+)(?::(\d{1,5}))?(\?transport=(?:udp|tcp))?$/i.exec(
+    /^(stun|turn)s?:(\[[\da-f:.]+\]|[a-z\d.-]+)(?::(\d{1,5}))?(\?transport=(?:udp|tcp))?$/i.exec(
       value,
     )
-  if (!match) return false
-  const [, scheme, host, port, transport] = match
-  if (transport && !/^turn/i.test(scheme)) return false
-  if (port && (Number(port) < 1 || Number(port) > 65535)) return false
+  if (!match) return
+  const [, protocol, host, port, transport] = match
+  const scheme = protocol.toLowerCase()
+  if (transport && scheme !== 'turn') return
+  if (port && (Number(port) < 1 || Number(port) > 65535)) return
 
   // ICE URIs have no // authority. Parse the isolated host with the URL
   // parser to validate IPv6 literals and IPv4 ranges, then check DNS labels.
-  if (!URL.canParse('https://' + host)) return false
-  if (host.startsWith('[')) return true
+  if (!URL.canParse('https://' + host)) return
+  if (host.startsWith('[')) return scheme
   const name = host.replace(/\.$/, '')
-  return (
+  if (
     name.length <= 253 &&
     name.split('.').every((label) => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(label))
   )
+    return scheme
 }
 
 // Only pass browser ICE fields to signed-in members. A broken relay setting
 // must not prevent login, chat, or an administrator from diagnosing it.
 export function parseIce(value?: string): RTCIceServer[] | undefined {
   if (!value) return []
+  let servers: unknown
   try {
-    const servers: unknown = JSON.parse(value)
-    if (!Array.isArray(servers)) return
-    const result: RTCIceServer[] = []
-    for (const server of servers) {
-      const urls = Array.isArray(server.urls) ? server.urls : [server.urls]
-      if (!urls.length || !urls.every(validIceUrl)) return
-      if (urls.some((url: string) => /^turns?:/i.test(url))) {
-        const { username, credential } = server
-        if (
-          typeof username !== 'string' ||
-          !username ||
-          typeof credential !== 'string' ||
-          !credential
-        )
-          return
-        result.push({ urls, username, credential })
-      } else result.push({ urls })
-    }
-    return result
+    servers = JSON.parse(value)
   } catch {
     return
   }
+  if (!Array.isArray(servers)) return
+  const result: RTCIceServer[] = []
+  for (const server of servers) {
+    const urls = Array.isArray(server?.urls) ? server.urls : [server?.urls]
+    const schemes = urls.map(iceScheme)
+    if (!urls.length || schemes.includes(undefined)) return
+    if (schemes.includes('turn')) {
+      const { username, credential } = server
+      if (
+        typeof username !== 'string' ||
+        !username ||
+        typeof credential !== 'string' ||
+        !credential
+      )
+        return
+      result.push({ urls, username, credential })
+    } else result.push({ urls })
+  }
+  return result
 }

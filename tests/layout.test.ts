@@ -175,3 +175,14 @@ test('回転中に保存済みの向きが復元されたら最短の向きへ�
   expect(orbit.advance(quarterTurn, 0.5)).toBe(true)
   expect(orbit.yaw).toBeCloseTo(1.25 * quarterTurn)
 })
+
+test('残りの回転が 0.001 ラジアン未満になった時点で補間を終える', () => {
+  for (const direction of [-1, 1]) {
+    const orbit = new CameraOrbit(0)
+    orbit.yaw = direction * 0.001
+    expect(orbit.advance(0, 0.5)).toBe(true)
+    expect(orbit.yaw).toBe(direction * 0.0005)
+    expect(orbit.advance(0, 0.5)).toBe(false)
+    expect(orbit.yaw).toBe(0)
+  }
+})

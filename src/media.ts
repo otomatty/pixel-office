@@ -2,201 +2,16 @@ import { distance, spatialAudio, wantsVideo } from './proximity'
 import { planUploads, type ConnectionHint } from './media-policy'
 import type { Player } from './types'
 
-import { deviceError, unavailable, type Device } from './readiness'
-type Videos = { camera?: MediaStream; share?: MediaStream }
-type Options = {
-  send: (to: string, data: unknown) => void
-  requestShare: (request: number, active: boolean) => boolean
-  change: () => void
-  error: (text: string) => void
-  iceServers?: RTCIceServer[]
-}
+import { LocalDevices, type DeviceEvents } from './devices'
+import { PeerLink, type Signaling } from './peer'
+import type { Device } from './readiness'
 
-const slots: Device[] = ['mic', 'camera', 'share']
+type Videos = { camera?: MediaStream; share?: MediaStream }
+type Options = Signaling & DeviceEvents & { change: () => void }
+
 function liveVideo(stream?: MediaStream) {
   const track = stream?.getVideoTracks()[0]
   return track?.readyState === 'live' && !track.muted ? stream : undefined
-}
-
-type Limits = ReturnType<typeof planUploads>['limits']
-type EncodingState = { applied?: Limits[number]; pending: boolean; retryAt: number }
-
-/**
- * One connection per active pair. The lower ID always offers; the three
- * transceivers are permanent so toggles don't require a new negotiation.
- */
-class Link {
-  pc: RTCPeerConnection
-  session = ''
-  born = Date.now()
-  failedAt = 0
-  candidates: RTCIceCandidateInit[] = []
-  receiveQueue = Promise.resolve()
-  private encoding: EncodingState[] = slots.map(() => ({ pending: false, retryAt: 0 }))
-  sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
-  received: Partial<Record<Device, MediaStream>> = {}
-  gain?: GainNode
-  pan?: StereoPannerNode
-  source?: MediaStreamAudioSourceNode
-  audio?: HTMLAudioElement
-  volume = 0
-  panning = 0
-
-  constructor(
-    readonly id: string,
-    readonly offerer: boolean,
-    private options: Options,
-    private refresh: () => void,
-  ) {
-    const pc = (this.pc = new RTCPeerConnection({ iceServers: options.iceServers ?? [] }))
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') this.failedAt = 0
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')
-        this.failedAt ||= Date.now()
-    }
-    pc.onicecandidate = ({ candidate }) => {
-      if (candidate) this.send({ candidate: candidate.toJSON() })
-    }
-    if (offerer) {
-      this.session = crypto.randomUUID()
-      for (const slot of slots)
-        pc.addTransceiver(slot === 'mic' ? 'audio' : 'video', { direction: 'sendrecv' })
-      this.receiveQueue = this.describe().catch(() => {
-        this.failedAt = Date.now()
-      })
-    }
-  }
-
-  private send(payload: Record<string, unknown>) {
-    if (this.pc.signalingState !== 'closed')
-      this.options.send(this.id, { session: this.session, ...payload })
-  }
-
-  private async addCandidate(candidate: RTCIceCandidateInit) {
-    try {
-      await this.pc.addIceCandidate(candidate)
-    } catch {
-      // Other candidates can still connect. Let connection state decide retries.
-    }
-  }
-
-  private async describe() {
-    await this.pc.setLocalDescription()
-    this.send({ description: this.pc.localDescription?.toJSON() })
-  }
-
-  // Trickle ICE and SDP arrive on the same ordered socket, but asynchronous
-  // description processing still needs serialization and a candidate queue.
-  receive(message: Record<string, unknown>) {
-    this.receiveQueue = this.receiveQueue
-      .then(async () => {
-        const pc = this.pc
-        if (pc.signalingState === 'closed') return
-        if (typeof message.session !== 'string' || !message.session) return
-        if (!this.session) this.session = message.session
-        if (message.session !== this.session) return
-        if (message.candidate) {
-          const candidate = message.candidate as RTCIceCandidateInit
-          if (pc.remoteDescription) await this.addCandidate(candidate)
-          else if (this.candidates.length < 64) this.candidates.push(candidate)
-          return
-        }
-        const description = message.description as RTCSessionDescriptionInit | undefined
-        if (
-          !description ||
-          description.type !== (this.offerer ? 'answer' : 'offer') ||
-          pc.remoteDescription
-        )
-          return
-        await pc.setRemoteDescription(description)
-        const channels = pc.getTransceivers()
-        if (channels.length !== 3) throw Error('Unexpected track count')
-        if (!this.offerer) {
-          for (const channel of channels) channel.direction = 'sendrecv'
-          await this.describe()
-        }
-        for (const candidate of this.candidates) await this.addCandidate(candidate)
-        this.candidates.length = 0
-        channels.forEach(({ receiver }, i) => {
-          const { track } = receiver
-          this.received[slots[i]] = new MediaStream([track])
-          track.onended = track.onunmute = track.onmute = this.refresh
-        })
-        this.refresh()
-      })
-      .catch(() => {
-        this.failedAt ||= Date.now()
-      })
-  }
-
-  private async applyLimit(sender: RTCRtpSender, state: EncodingState, limit: Limits[number]) {
-    state.pending = true
-    try {
-      const params = sender.getParameters()
-      if (!params.encodings?.length) return
-      Object.assign(params.encodings[0], limit)
-      await sender.setParameters(params)
-      state.applied = limit
-    } catch {
-      // A transient rejection must not leave the previous budget in place
-      // forever. Avoid retrying unsupported parameters on every movement.
-      state.retryAt = Date.now() + 1000
-    } finally {
-      state.pending = false
-    }
-  }
-
-  sync(tracks: (MediaStreamTrack | null)[], limits: Limits) {
-    if (!this.pc.remoteDescription || this.pc.signalingState !== 'stable') return
-    this.pc.getTransceivers().forEach(({ sender }, i) => {
-      const next = tracks[i]
-      // A change of tier needs no new tracks or SDP negotiation. Never
-      // delay a detach while waiting for an optional encoding adjustment.
-      const state = this.encoding[i]
-      if (next && !state.pending && state.applied !== limits[i] && Date.now() >= state.retryAt)
-        void this.applyLimit(sender, state, limits[i])
-      if ((this.sent.get(sender) ?? null) === next) return
-      this.sent.set(sender, next)
-      void sender.replaceTrack(next).catch(() => {
-        // A failed detach must never continue sending outside the room.
-        this.close()
-      })
-    })
-  }
-
-  mix(ctx: AudioContext | undefined, volume: number, pan: number) {
-    if (!ctx || !this.received.mic) return
-    if (!this.source) {
-      if (!volume) return
-      // Chromium can stop pulling remote samples without a playing consumer.
-      this.audio = new Audio()
-      this.audio.muted = true
-      this.audio.srcObject = this.received.mic
-      void this.audio.play().catch(() => {})
-      this.source = ctx.createMediaStreamSource(this.received.mic)
-      this.gain = ctx.createGain()
-      this.gain.gain.value = 0
-      this.pan = ctx.createStereoPanner()
-      this.source.connect(this.gain).connect(this.pan).connect(ctx.destination)
-    }
-    if (volume !== this.volume) {
-      this.volume = volume
-      if (volume === 0) this.gain!.gain.setValueAtTime(0, ctx.currentTime)
-      else this.gain!.gain.setTargetAtTime(volume, ctx.currentTime, 0.035)
-    }
-    if (pan !== this.panning) {
-      this.panning = pan
-      this.pan!.pan.setTargetAtTime(pan, ctx.currentTime, 0.035)
-    }
-  }
-
-  close() {
-    this.pc.close()
-    this.source?.disconnect()
-    this.gain?.disconnect()
-    this.pan?.disconnect()
-    if (this.audio) this.audio.srcObject = null
-  }
 }
 
 export class OfficeMedia {
@@ -206,9 +21,8 @@ export class OfficeMedia {
   }
   readonly streams = new Map<string, Videos>()
   readonly speaking = new Set<string>()
-  private live: Partial<Record<Device, MediaStream>> = {}
-  private pending: Partial<Record<Device, symbol>> = {}
-  private peers = new Map<string, Link>()
+  private devices: LocalDevices
+  private peers = new Map<string, PeerLink>()
   private context?: AudioContext
   private analyser?: AnalyserNode
   private input?: MediaStreamAudioSourceNode
@@ -223,13 +37,12 @@ export class OfficeMedia {
   private idling = false
   private tones = 0
   private stopped = false
-  private shareRequest = 0
-  private shareTimer = 0
-  private granted = false
   private reportedAt = 0
   private retryAfter = 0
 
-  constructor(private options: Options) {}
+  constructor(private options: Options) {
+    this.devices = new LocalDevices(options, () => this.resume(), this.deviceChanged)
+  }
 
   private checkVoice = () => {
     if (!this.self || !this.mic) return
@@ -279,22 +92,22 @@ export class OfficeMedia {
   }
 
   get mic() {
-    return !!this.live.mic
+    return !!this.devices.live.mic
   }
   get camera() {
-    return !!this.live.camera
+    return !!this.devices.live.camera
   }
   get share() {
-    return !!this.live.share
+    return !!this.devices.live.share
   }
   get sharing() {
-    return this.share && this.granted
+    return this.devices.sharing
   }
   get preview() {
-    return this.live.camera
+    return this.devices.live.camera
   }
   get screen() {
-    return this.live.share
+    return this.devices.live.share
   }
   get level() {
     if (!this.analyser) return 0
@@ -335,106 +148,24 @@ export class OfficeMedia {
     tone.stop(now + 0.7)
   }
 
-  async toggle(kind: Device, deviceId?: string) {
-    if (this.live[kind] || this.pending[kind]) this.set(kind)
-    else await this.open(kind, deviceId)
+  toggle(kind: Device, deviceId?: string) {
+    return this.devices.toggle(kind, deviceId)
   }
 
   stopDevices() {
-    for (const kind of slots) if (this.live[kind] || this.pending[kind]) this.set(kind)
+    this.devices.stopAll()
   }
 
-  async switchDevice(kind: 'mic' | 'camera', deviceId: string) {
-    if (this.live[kind] || this.pending[kind]) await this.open(kind, deviceId)
-  }
-
-  private async open(kind: Device, deviceId?: string) {
-    if (this.stopped) return
-    this.resume()
-    const key = (this.pending[kind] = Symbol())
-    try {
-      const devices = navigator.mediaDevices
-      const reason = unavailable(kind)
-      if (reason) return this.options.error(reason)
-      // Never substitute an unselected camera or microphone without consent.
-      const id = deviceId ? { exact: deviceId } : undefined
-      const stream =
-        kind === 'share'
-          ? await devices.getDisplayMedia({
-              video: { width: { max: 1600 }, height: { max: 900 }, frameRate: { max: 10 } },
-              audio: false,
-            })
-          : await devices.getUserMedia(
-              kind === 'mic'
-                ? {
-                    audio: {
-                      deviceId: id,
-                      echoCancellation: true,
-                      noiseSuppression: true,
-                      channelCount: 1,
-                    },
-                  }
-                : {
-                    video: {
-                      deviceId: id,
-                      width: { ideal: 320, max: 480 },
-                      height: { ideal: 180, max: 270 },
-                      frameRate: { max: 15 },
-                    },
-                  },
-            )
-      if (this.pending[kind] !== key || this.stopped) {
-        for (const track of stream.getTracks()) track.stop()
-        return
-      }
-      this.set(kind, stream)
-    } catch (error) {
-      if (this.pending[kind] === key) {
-        if (this.live[kind]) this.set(kind)
-        this.options.error(deviceError(kind, error))
-      }
-    } finally {
-      if (this.pending[kind] === key) delete this.pending[kind]
-    }
+  switchDevice(kind: 'mic' | 'camera', deviceId: string) {
+    return this.devices.switchDevice(kind, deviceId)
   }
 
   shareResult(request: number, accepted: boolean) {
-    if (request !== this.shareRequest || !this.share || this.granted) return
-    clearTimeout(this.shareTimer)
-    if (!accepted) {
-      this.set('share')
-      this.options.error('別のメンバーが画面を共有しています。')
-      return
-    }
-    this.granted = true
-    this.refresh()
-    this.options.change()
+    this.devices.shareResult(request, accepted)
   }
 
-  private set(kind: Device, stream?: MediaStream) {
-    delete this.pending[kind]
-    this.live[kind]?.getTracks().forEach((track) => track.stop())
-    this.live[kind] = stream
-    if (kind === 'share') {
-      clearTimeout(this.shareTimer)
-      this.granted = false
-      const request = ++this.shareRequest
-      if (!this.options.requestShare(request, !!stream) && stream) {
-        this.set('share')
-        this.options.error('接続後にもう一度画面共有を開始してください。')
-        return
-      }
-      if (stream)
-        this.shareTimer = window.setTimeout(() => {
-          if (request !== this.shareRequest || this.granted) return
-          this.set('share')
-          this.options.error('共有の開始を確認できなかったため、画面共有を停止しました。')
-        }, 10000)
-    }
-    if (stream)
-      stream.getTracks()[0].onended = () => {
-        if (this.live[kind] === stream) this.set(kind)
-      }
+  private deviceChanged = (kind: Device) => {
+    const stream = this.devices.live[kind]
     if (kind === 'mic') {
       this.lastVoice = 0
       if (this.self) this.speaking.delete(this.self.id)
@@ -516,7 +247,7 @@ export class OfficeMedia {
           this.peers.delete(id)
           if (Date.now() < this.retryAfter) continue
           try {
-            peer = new Link(id, self.id < id, this.options, this.refresh)
+            peer = new PeerLink(id, self.id < id, this.options, this.refresh)
           } catch {
             // An unsupported browser or invalid ICE settings must not break
             // roster updates and chat for the entire floor.
@@ -531,9 +262,9 @@ export class OfficeMedia {
         peer.mix(this.context, other.audio ? gain : 0, pan)
         peer.sync(
           [
-            (outgoing?.audio && this.live.mic?.getAudioTracks()[0]) || null,
-            (outgoing?.video && this.live.camera?.getVideoTracks()[0]) || null,
-            (outgoing?.share && this.live.share?.getVideoTracks()[0]) || null,
+            (outgoing?.audio && this.devices.live.mic?.getAudioTracks()[0]) || null,
+            (outgoing?.video && this.devices.live.camera?.getVideoTracks()[0]) || null,
+            (outgoing?.share && this.devices.live.share?.getVideoTracks()[0]) || null,
           ],
           limits,
         )
@@ -563,24 +294,16 @@ export class OfficeMedia {
     this.uploads.clear()
     this.streams.clear()
     this.speaking.clear()
-    // A reconnect may place us near different people. Never resume screen
-    // capture or honor a stale picker result after losing the office.
-    if (this.share) this.set('share')
-    this.pending = {}
+    this.devices.leave()
     this.updateActivity()
   }
 
   dispose() {
     if (this.stopped) return
     this.stopped = true
-    clearTimeout(this.shareTimer)
-    this.live.share?.getTracks().forEach((track) => track.stop())
-    delete this.live.share
+    this.devices.dispose()
     this.leave()
     clearTimeout(this.idleTimer)
-    for (const stream of Object.values(this.live))
-      stream?.getTracks().forEach((track) => track.stop())
-    this.live = {}
     this.input?.disconnect()
     if (this.context && this.context.state !== 'closed') void this.context.close()
   }

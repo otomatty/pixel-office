@@ -136,3 +136,53 @@ test('保存に失敗したら確定済みの画質に戻し、HTMLエラーで�
   await button('設定').click()
   await expect(quality).toHaveValue(before)
 })
+
+test('終了済みの入力と退室後に許可された画面共有を公開しない', async ({ page }) => {
+  await page.goto('/?ready')
+  await expect(page.locator('#preview')).toBeAttached()
+  const result = await page.evaluate(async (url) => {
+    const { OfficeMedia } = await import(url)
+    const requests: boolean[] = []
+    const errors: string[] = []
+    const media = new OfficeMedia({
+      send() {},
+      change() {},
+      error(message: string) {
+        errors.push(message)
+      },
+      requestShare(_request: number, active: boolean) {
+        requests.push(active)
+        return true
+      },
+    })
+    const capture = () => document.createElement('canvas').captureStream()
+    const camera = capture()
+    camera.getTracks()[0].stop()
+    navigator.mediaDevices.getUserMedia = async () => camera
+    await media.toggle('camera')
+    let allow!: (stream: MediaStream) => void
+    navigator.mediaDevices.getDisplayMedia = () =>
+      new Promise((resolve) => {
+        allow = resolve
+      })
+    const pending = media.toggle('share')
+    media.dispose()
+    const screen = capture()
+    allow(screen)
+    await pending
+    return {
+      requests,
+      errors,
+      camera: media.camera,
+      share: media.share,
+      status: screen.getTracks()[0].readyState,
+    }
+  }, '/src/media.ts')
+  expect(result).toEqual({
+    requests: [],
+    errors: [expect.stringContaining('カメラ')],
+    camera: false,
+    share: false,
+    status: 'ended',
+  })
+})
