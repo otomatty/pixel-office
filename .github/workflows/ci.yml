@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy after all checks (main only, production includes staging)
+        type: choice
+        required: true
+        default: none
+        options: [none, staging, production]
 
 permissions:
   contents: read
@@ -79,4 +86,26 @@ jobs:
           chromium: 'true'
       - run: bun tests/capacity.ts
       - run: bun run test:production --browser
-      - run: bunx cf deploy --prebuilt --dry-run
+      - run: bun scripts/release.ts production --dry-run
+      - run: bun run build --mode staging
+      - run: node tests/production.mjs
+      - run: bun scripts/release.ts staging --dry-run
+
+  staging:
+    needs: [static, unit, browser, worker]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && (vars.CLOUDFLARE_AUTO_DEPLOY == 'staging' || vars.CLOUDFLARE_AUTO_DEPLOY == 'production')) ||
+       (github.event_name == 'workflow_dispatch' && (inputs.deploy == 'staging' || inputs.deploy == 'production')))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: staging
+
+  production:
+    needs: staging
+    if: >-
+      (github.event_name == 'push' && vars.CLOUDFLARE_AUTO_DEPLOY == 'production') ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy == 'production')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      target: production

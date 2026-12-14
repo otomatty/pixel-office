@@ -21,13 +21,13 @@ bun run test:coverage
 | Static checks | TypeScript の型、Vite+ の Lint とフォーマット。警告も修正対象です。 |
 | Unit tests and coverage | Bun の単体テストと行カバレッジ。実行結果は Actions のジョブ概要、詳細は `unit-coverage` の成果物で確認できます。 |
 | Browser and visual regression | Playwright で仮想機器を使い、通話と画面共有を含む E2E と朝・夜の描画比較を行います。 |
-| Production build and capacity | 一時サーバーで50接続を検証し、公開用ビルドを Miniflare と Chromium で動かし、Cloudflare のドライランを行います。 |
+| Production build and capacity | 一時サーバーで50接続を検証し、公開用ビルドを Miniflare と Chromium で動かし、ステージングと本番の両方で Cloudflare のドライランを行います。 |
 
 単体テストが読み込んだファイルを対象に、LCOV の実行行数の合計を計測行数の合計で割り、丸める前の値が **90%以上** であることを確認します。Bun のテキスト出力はファイルごとの割合を平均するため、数値が異なることがあります。ブラウザでのみ読み込む画面などはこの数値に含まれません。
 
 [集計スクリプト](../scripts/coverage.ts) では認証、入力検証、保存、通信、カメラ、経路探索、配信先判定の計測漏れも検出します。対象を移動・分割する場合は `required` も更新してください。ローカルでは `coverage/junit.xml` と `coverage/lcov.info` が出力され、Actions では14日間保存されます。
 
-[共通セットアップ](../.github/actions/setup/action.yml) は Bun のダウンロードキャッシュを OS、CPU、Bun のバージョン、ロックファイルごとに再利用し、依存関係を毎回ロックファイルからインストールします。Dependabot が週1回、Actions と Bun の依存関係の更新を提案します。CI にデプロイ権限はありません。
+[共通セットアップ](../.github/actions/setup/action.yml) は Bun のダウンロードキャッシュを OS、CPU、Bun のバージョン、ロックファイルごとに再利用し、依存関係を毎回ロックファイルからインストールします。Dependabot が週1回、Actions と Bun の依存関係の更新を提案します。検証ジョブに公開用の認証情報は渡しません。main でのみ使える[公開ジョブと権限](deployment.md)は別に設定します。
 
 ## ブラウザ・配布物の確認
 

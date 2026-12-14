@@ -9,6 +9,7 @@ process.env.CLOUDFLARE_DEV_REGISTRY_PATH ??= resolve(
 )
 
 export default defineConfig({
+  define: { __OFFICE_REVISION__: JSON.stringify(process.env.GITHUB_SHA || 'local') },
   plugins: [
     cloudflare(
       process.env.PIXEL_EPHEMERAL === '1' ? { persistState: false, inspectorPort: false } : {},

@@ -3,7 +3,7 @@ import * as entrypoint from './server/index.ts' with { type: 'cf-worker' }
 
 export default defineConfig(({ mode }) => ({
   worker: {
-    name: 'pixel-office',
+    name: mode === 'staging' ? 'pixel-office-staging' : 'pixel-office',
     compatibilityDate: '2026-12-08',
     entrypoint,
     assets: { runWorkerFirst: ['/api/*'] },
