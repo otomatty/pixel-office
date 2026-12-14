@@ -1,9 +1,27 @@
 import { expect, test } from 'bun:test'
+import { officeSecrets } from '../scripts/preflight'
 import { checkBuild, releaseOrigin, releasePlan } from '../scripts/release'
 import { entryScript, verifyOffice } from '../scripts/verify'
 
 const staging = 'https://test.example.org'
 const production = 'https://office.example.org'
+
+test('両環境の公開ジョブで必要な Secrets だけを明示的に受け渡す', async () => {
+  const workflow = async (name: string) =>
+    Bun.YAML.parse(await Bun.file(`${import.meta.dir}/../.github/workflows/${name}.yml`).text())
+  const ci = (await workflow('ci')) as { jobs: Record<string, { secrets: unknown }> }
+  const deploy = (await workflow('deploy')) as {
+    on: { workflow_call: { secrets: unknown } }
+  }
+  const names = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...officeSecrets]
+  const mapping = Object.fromEntries(names.map((name) => [name, '${{ secrets.' + name + ' }}']))
+  for (const target of ['staging', 'production']) {
+    expect(ci.jobs[target].secrets).toEqual(mapping)
+  }
+  expect(deploy.on.workflow_call.secrets).toEqual(
+    Object.fromEntries(names.map((name) => [name, { required: true }])),
+  )
+})
 
 test('公開先は正規化した別々の HTTPS オリジンだけを受け付ける', () => {
   expect(releaseOrigin('production', staging, production + '/')).toBe(production)
