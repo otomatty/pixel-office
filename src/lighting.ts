@@ -153,7 +153,6 @@ function litDust(slope: THREE.Vector2, daylight: THREE.Vector3) {
 
 export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture: THREE.Mesh) {
   const hero = new THREE.Vector3()
-  const seatHeight = { value: 0 }
   const slope = new THREE.Vector2()
   const daylight = new THREE.Vector3()
   const avatarTint = new THREE.Color()
@@ -215,12 +214,9 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
     }
   }
 
-  function illuminate(material: THREE.Material, cutaway: boolean, receiver: boolean) {
-    material.customProgramCacheKey = () =>
-      cutaway ? 'furniture' : receiver ? 'floor' : 'architecture'
+  function illuminate(material: THREE.Material, receiver: boolean) {
+    material.customProgramCacheKey = () => (receiver ? 'shadow-receiver' : 'architecture')
     material.onBeforeCompile = (shader) => {
-      shader.uniforms.hero = { value: hero }
-      shader.uniforms.seatHeight = seatHeight
       shader.uniforms.officeShadow = { value: objects.target.texture }
       shader.uniforms.actorShadow = { value: actors.target.texture }
       shader.uniforms.slope = { value: slope }
@@ -234,45 +230,11 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
       shader.fragmentShader =
         `
         varying vec3 worldPos;
-        uniform vec3 hero, daylight;
-        uniform float seatHeight;
+        uniform vec3 daylight;
         uniform vec2 slope;
         uniform sampler2D officeShadow, actorShadow;
         ${windowTransmission}
       ` + shader.fragmentShader
-      if (cutaway)
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <clipping_planes_fragment>',
-          `
-        vec3 axis = normalize(cameraPosition-hero);
-        vec3 delta = worldPos-hero;
-        float ahead = dot(delta,axis);
-        // A seated player needs the cushion, arms and backrest in front of
-        // their silhouette. Still cut away monitors obscuring the face.
-        float separation = length(delta.xz);
-        bool support = seatHeight > 0. && (separation < (seatHeight > .75 ? 1.18 : .59)
-          || (delta.y < seatHeight - .42 && separation < 1.58));
-        if (!support && worldPos.y > hero.y-.77 && ahead > .1 && dot(delta.xz,axis.xz) > .08) {
-          // A narrow vertical aperture keeps the silhouette clear at 15°
-          // without erasing the tops of desks just below the player's feet.
-          vec3 across = normalize(cross(axis,vec3(0.,1.,0.)));
-          vec2 local = vec2(dot(delta,across),dot(delta,cross(across,axis)));
-          float radius = length(local / vec2(.66,.96));
-          if (seatHeight > .75) {
-            // On a bench or sofa the legs are visible all the way to the
-            // boots. Cut through tall foreground furniture down to that level.
-            local.y -= seatHeight - .5;
-            radius = length(local / vec2(.58,.83));
-          } else if (seatHeight > 0.) {
-            local.y -= seatHeight - .32;
-            radius = length(local / vec2(.52,.59));
-          }
-          float threshold = smoothstep(1.,1.4,radius);
-          float pattern = fract(.25 * (floor(gl_FragCoord.x) + 2.*floor(gl_FragCoord.y)));
-          if (pattern >= threshold) discard;
-        }
-      `,
-        )
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `
@@ -320,7 +282,7 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
   // Called before avatars are attached. Glass has its own exterior shader.
   scene.traverse((part) => {
     if (part instanceof THREE.Mesh && part.material instanceof THREE.MeshBasicMaterial)
-      illuminate(part.material, part === furniture, part === furniture || part === floor)
+      illuminate(part.material, part === furniture || part === floor)
   })
 
   function setLight(light: ReturnType<typeof lightAt>) {
@@ -345,7 +307,6 @@ export function createLighting(scene: THREE.Scene, floor: THREE.Mesh, furniture:
   }
   return {
     hero,
-    seatHeight,
     avatarTint,
     slope,
     daylight,
