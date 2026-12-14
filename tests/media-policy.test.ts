@@ -62,8 +62,10 @@ test('配信先だけを数え、遠方・離席・他のカメラが優先さ�
   const { audience, limits } = planUploads(self, [...hidden, listeners[11]])
   expect([...audience.keys()]).toEqual(['11'])
   expect(limits[1].maxBitrate).toBe(160000)
+  expect(limits[2]).toEqual({ maxBitrate: 1200000, maxFramerate: 10 })
   const group = listeners.slice(0, 9).map((p) => ({ ...p, video: true }))
   const plan = planUploads(self, group)
+  expect(plan.people).toEqual([self, ...group])
   expect(plan.limits[1].maxBitrate).toBe(160000)
   expect(plan.limits[2].maxBitrate).toBe(300000)
   expect(plan.audience.get('0')).toEqual({ audio: true, video: false, share: true })
@@ -79,4 +81,24 @@ test('配信先だけを数え、遠方・離席・他のカメラが優先さ�
     expect(one.audience.size).toBe(49)
     expect(one.audience.get('0')![type]).toBe(true)
   }
+})
+
+test('全ての機器をオフにした場合や集中中は相手の距離やメディアを走査しない', () => {
+  let reads = 0
+  const other = {
+    ...listeners[0],
+    get id() {
+      reads++
+      return 'other'
+    },
+  }
+  for (const user of [
+    { ...self, audio: false, video: false, share: false },
+    { ...self, presence: 'focus' as const },
+  ]) {
+    expect(planUploads(user, [other]).audience.size).toBe(0)
+    expect(reads).toBe(0)
+  }
+  expect(planUploads(self, [other]).audience.size).toBe(1)
+  expect(reads).toBeGreaterThan(0)
 })

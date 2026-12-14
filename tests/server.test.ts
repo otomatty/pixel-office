@@ -755,3 +755,22 @@ test('同じ位置や機器の再通知は省き、変更と集中時の配信�
   update({ presence: 'ok' })
   expect(other.messages.length).toBe(3)
 })
+
+test('片方の座標だけが変わっても位置は常に一組で送り、向きだけの変更には含めない', () => {
+  const {
+    sockets: [sender, other],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const move = (patch: unknown) =>
+    room.receive(room.peers.get(sender.id)!.socket, JSON.stringify({ type: 'update', patch }))
+  move({ x: 1 })
+  move({ z: 2 })
+  move({ x: 1, z: 2, dir: 1 })
+  move({ dir: 1 })
+  expect(other.messages).toEqual([
+    { type: 'update', id: sender.id, patch: { x: 1, z: spawn.z } },
+    { type: 'update', id: sender.id, patch: { x: 1, z: 2 } },
+    { type: 'update', id: sender.id, patch: { dir: 1 } },
+  ])
+})
