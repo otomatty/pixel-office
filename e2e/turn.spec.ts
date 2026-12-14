@@ -132,6 +132,66 @@ test('認証の取得が遅い側も届いたオファーを保持し、設定�
   expect(result).toEqual({ delayed: true, failed: false, answer: 'answer', servers: 0 })
 })
 
+test('再交渉中に重なった TURN 更新は最新の設定で一度だけ再開する', async ({ page }) => {
+  await page.goto('/?ready')
+  const result = await page.evaluate(async (url) => {
+    const { PeerLink } = await import(url)
+    const offers: RTCSessionDescriptionInit[] = []
+    const remote = new RTCPeerConnection({ iceTransportPolicy: 'relay' })
+    const link = new PeerLink(
+      'b',
+      true,
+      {
+        send(_to: string, { description }: { description?: RTCSessionDescriptionInit }) {
+          if (description) offers.push(description)
+        },
+      },
+      () => {},
+    )
+    const pc = link.pc as RTCPeerConnection
+    const answer = async (restart: boolean) => {
+      await remote.setRemoteDescription(offers[offers.length - 1])
+      await remote.setLocalDescription()
+      link.receive({ session: link.session, description: remote.localDescription, restart })
+      await link.receiveQueue
+    }
+    try {
+      // Use real SDP but no external service. Simulate the selected relay.
+      pc.setConfiguration({ iceTransportPolicy: 'relay' })
+      await link.receiveQueue
+      await answer(false)
+      Object.defineProperty(pc, 'connectionState', { value: 'connected' })
+      const restarts: string[] = []
+      const restart = pc.restartIce.bind(pc)
+      pc.restartIce = () => {
+        restarts.push(pc.getConfiguration().iceServers?.[0]?.username ?? 'initial')
+        restart()
+      }
+      link.receive({ session: link.session, restart: true })
+      await link.receiveQueue
+      const pending = pc.signalingState
+      for (const username of ['first', 'latest']) {
+        link.updateIce([{ urls: 'turn:127.0.0.1:3478', username, credential: 'test' }], true)
+        await link.receiveQueue
+      }
+      const before = offers.length
+      await answer(true)
+      if (offers.length === 3) await answer(true)
+      return { pending, before, total: offers.length, restarts, final: pc.signalingState }
+    } finally {
+      link.close()
+      remote.close()
+    }
+  }, '/src/peer.ts')
+  expect(result).toEqual({
+    pending: 'have-local-offer',
+    before: 2,
+    total: 3,
+    restarts: ['initial', 'latest'],
+    final: 'stable',
+  })
+})
+
 const relayServers = process.env.MEDIA_TEST_ICE_SERVERS
 if (relayServers) {
   const lease = { iceServers: JSON.parse(relayServers), expiresIn: 3600 }

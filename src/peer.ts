@@ -20,6 +20,7 @@ export class PeerLink {
   failedAt = 0
   private candidates: RTCIceCandidateInit[] = []
   private receiveQueue = Promise.resolve()
+  private restartPending = false
   private encoding: EncodingState[] = slots.map(() => ({ pending: false, retryAt: 0 }))
   private sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
   readonly received: Partial<Record<Device, MediaStream>> = {}
@@ -79,13 +80,20 @@ export class PeerLink {
 
   private async describe(restart = false) {
     if (this.pc.signalingState === 'closed') return
-    if (restart && this.offerer) {
-      if (this.pc.signalingState !== 'stable') return
-      this.born = Date.now()
-      this.pc.restartIce()
-    }
     await this.pc.setLocalDescription()
     this.send({ description: this.pc.localDescription?.toJSON(), restart })
+  }
+
+  // A renewal may arrive after the offer has already gathered candidates.
+  // Keep one pending restart until the answer returns us to stable, then
+  // gather again with the latest configuration. Only the lower ID offers.
+  private restartIfReady() {
+    if (!this.restartPending || this.pc.signalingState !== 'stable') return
+    this.restartPending = false
+    if (!this.offerer) return this.send({ restart: true })
+    this.born = Date.now()
+    this.pc.restartIce()
+    return this.describe(true)
   }
 
   updateIce(iceServers: RTCIceServer[], renewed: boolean) {
@@ -93,15 +101,13 @@ export class PeerLink {
     if (pc.signalingState === 'closed') return
     try {
       pc.setConfiguration({ ...pc.getConfiguration(), iceServers })
-      if (!renewed || !pc.remoteDescription || pc.connectionState !== 'connected') return
+      if (!renewed || !pc.remoteDescription) return
       const transport = pc.getSenders()[0]?.transport?.iceTransport
       const local = transport?.getSelectedCandidatePair?.()?.local
       if (local?.type && local.type !== 'relay') return
-      // The lower ID remains the sole offerer, including when the other
-      // browser's TURN allocation is the first one that needs a refresh.
-      if (!this.offerer) return this.send({ restart: true })
+      this.restartPending = true
       this.receiveQueue = this.receiveQueue
-        .then(() => this.describe(true))
+        .then(() => this.restartIfReady())
         .catch(() => {
           this.failedAt ||= Date.now()
         })
@@ -122,7 +128,10 @@ export class PeerLink {
         if (!this.session) this.session = message.session
         if (message.session !== this.session) return
         const restart = message.restart === true && !!pc.remoteDescription
-        if (restart && !message.description && this.offerer) return this.describe(true)
+        if (restart && !message.description && this.offerer) {
+          this.restartPending = true
+          return this.restartIfReady()
+        }
         if (message.candidate) {
           const candidate = message.candidate as RTCIceCandidateInit
           if (pc.remoteDescription) await this.addCandidate(candidate)
@@ -148,7 +157,10 @@ export class PeerLink {
         for (const candidate of this.candidates) await this.addCandidate(candidate)
         this.candidates.length = 0
         if (this.pc.signalingState === 'closed') return
-        if (restart) return this.refresh()
+        if (restart) {
+          this.refresh()
+          return this.restartIfReady()
+        }
         channels.forEach(({ receiver }, i) => {
           const { track } = receiver
           this.received[slots[i]] = new MediaStream([track])
