@@ -26,7 +26,7 @@ import { supportsFloor, unavailable } from './readiness'
 import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
-import { distance, outgoingTo } from './proximity'
+import { distance } from './proximity'
 import { canWalk } from './layout'
 import { demoTeam } from './demo'
 import { loadAvatars } from './avatar'
@@ -409,18 +409,19 @@ function receive(event: ServerEvent) {
       const nowNearby = Math.hypot(me.x - player.x, me.z - player.z) < 8
       if (urgent || nearby !== nowNearby) mix()
       if ('speaking' in event.patch || event.patch.presence) view?.updateStatus(player)
-      const geometry = ['x', 'z', 'dir', 'seat', 'avatar'].some((key) => key in event.patch)
+      if (event.patch.avatar) view?.sync(team)
+      const geometry = ['x', 'z', 'dir', 'seat'].some((key) => key in event.patch)
       if (geometry && !remoteFrame)
         remoteFrame = window.setTimeout(() => {
           remoteFrame = 0
-          view?.sync(team)
+          view?.positionsChanged()
           mix()
         }, 30)
       if (event.patch.presence) updateMembers()
       break
     }
     case 'signal':
-      mix()
+      if (remoteFrame) mix()
       media.receive(event.from, event.data)
       break
     case 'knock':
@@ -462,16 +463,18 @@ function updateAudience() {
   const sending = !!socket?.connected && me.presence === 'ok' && (me.audio || me.video || me.share)
   button.hidden = !sending
   const listing = panel.dataset.page === 'members'
-  if (!sending && !listing) return
-  let count = 0
+  if (sending) {
+    const label = '配信対象 ' + media.audience.size + '人'
+    const span = $('span', button)
+    if (span.textContent !== label) span.textContent = label
+  }
+  if (!listing) return
   for (const player of others.values()) {
-    const sent = sending ? outgoingTo(me, player, team) : undefined
+    const sent = sending ? media.audience.get(player.id) : undefined
     const labels = []
     if (sent?.audio) labels.push('音声')
     if (sent?.video) labels.push('カメラ')
     if (sent?.share) labels.push('画面')
-    if (labels.length) count++
-    if (!listing) continue
     const info = document.getElementById('range-' + player.id)
     if (!info) continue
     const metres = distance(me, player)
@@ -488,11 +491,6 @@ function updateAudience() {
     const text = (Math.floor(metres * 10) / 10).toFixed(1) + ' m ・ ' + status
     if (info.textContent !== text) info.textContent = text
     info.classList.toggle('receiving', !!labels.length)
-  }
-  if (sending) {
-    const label = '配信対象 ' + count + '人'
-    const span = $('span', button)
-    if (span.textContent !== label) span.textContent = label
   }
 }
 function flags() {

@@ -21,6 +21,7 @@ export const minimumScore: Record<string, number> = {
   'src/camera.ts': overallMinimum,
   'src/navigation.ts': overallMinimum,
   'src/proximity.ts': 95,
+  'src/media-policy.ts': 90,
 }
 
 export function mutationTargets(changed?: string[]) {

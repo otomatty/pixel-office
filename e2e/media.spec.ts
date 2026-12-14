@@ -64,6 +64,12 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
   const viewer = await browser.newPage({ baseURL })
   try {
     await Promise.all([setup(page), setup(viewer)])
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'connection', {
+        configurable: true,
+        value: { saveData: true },
+      })
+    })
     let grant: (() => void) | undefined
     await page.routeWebSocket('**/api/ws*', (socket) => {
       const server = socket.connectToServer()
@@ -96,13 +102,39 @@ test('近くの2人でカメラ・画面共有・音声を開始し、通信を�
         ?.localDescription?.sdp.includes('a=candidate:'),
     )
     test.skip(
-      !candidate && !process.env.MEDIA_TEST_ICE_SERVERS,
+      !process.env.CI && !candidate && !process.env.MEDIA_TEST_ICE_SERVERS,
       'ICE 候補なし。受信確認には TCP TURN を設定してください。',
     )
     await expect(video).toBeAttached()
     await expect
       .poll(() => video.evaluate((el) => (el as HTMLVideoElement).videoWidth))
       .toBeGreaterThan(0)
+
+    // Switch data saving off during the call. The existing link should
+    // recover its normal budget without renegotiation or a new device.
+    const encoding = () =>
+      page.evaluate(() => {
+        const peers = (window as unknown as TestWindow).peers
+        const camera = peers.at(-1)!.getTransceivers()[1].sender
+        const { maxBitrate, maxFramerate } = camera.getParameters().encodings[0]
+        return { maxBitrate, maxFramerate, connections: peers.length }
+      })
+    await expect.poll(encoding).toEqual({ maxBitrate: 80000, maxFramerate: 8, connections: 1 })
+    await page.evaluate(() => {
+      const pc = (window as unknown as TestWindow).peers.at(-1)!
+      const camera = pc.getTransceivers()[1].sender
+      const apply = camera.setParameters.bind(camera)
+      camera.setParameters = (params) => {
+        if (!document.body.dataset.rejected) {
+          document.body.dataset.rejected = 'yes'
+          return Promise.reject(new DOMException('Transient failure', 'OperationError'))
+        }
+        return apply(params)
+      }
+      Object.defineProperty(navigator, 'connection', { value: { saveData: false } })
+    })
+    await expect(page.locator('body')).toHaveAttribute('data-rejected', 'yes')
+    await expect.poll(encoding).toEqual({ maxBitrate: 160000, maxFramerate: 15, connections: 1 })
 
     const stream = await video.evaluateHandle((el) => (el as HTMLVideoElement).srcObject)
     const rename = await page.request.patch('/api/profile', {

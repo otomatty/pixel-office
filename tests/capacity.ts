@@ -115,6 +115,33 @@ try {
       'position to reach all 49 peers',
     )
   }
+  // Simulate duplicate position reports from all 50 clients. The subsequent
+  // direction change is an ordered barrier for each sender, without sleeps.
+  for (const client of clients) {
+    for (let i = 0; i < 5; i++) client.send({ type: 'update', patch: { x: 0, z: 0.75 } })
+    client.send({ type: 'update', patch: { dir: 2 } })
+    client.send({ type: 'ping' })
+  }
+  await waitFor(
+    () =>
+      clients.every(
+        ({ events }) =>
+          events.some((e) => e.type === 'pong') &&
+          events.filter((e) => e.type === 'update' && e.patch.dir === 2).length === 49,
+      ),
+    'heartbeat and direction changes from 49 peers',
+  )
+  let deliveries = 0
+  for (const { id, events } of clients) {
+    const positions = events.filter((e) => e.type === 'update' && e.patch.z === 0.75)
+    deliveries += positions.length
+    const senders = new Set(positions.map((e) => e.type === 'update' && e.id))
+    assert.equal(senders.size, 49)
+    assert(!senders.has(id))
+  }
+  console.log('50 movers × 5 identical position reports:', deliveries, 'position deliveries')
+  assert.equal(deliveries, 50 * 49)
+
   const body = 'ローカルの同時接続テスト'
   const chat = { type: 'chat', id: crypto.randomUUID(), body } as const
   clients[49].send(chat)

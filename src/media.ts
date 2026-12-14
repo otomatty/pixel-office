@@ -1,4 +1,5 @@
-import { distance, outgoingTo, spatialAudio, wantsVideo } from './proximity'
+import { distance, spatialAudio, wantsVideo } from './proximity'
+import { planUploads, type ConnectionHint } from './media-policy'
 import type { Player } from './types'
 
 import { deviceError, unavailable, type Device } from './readiness'
@@ -17,7 +18,8 @@ function liveVideo(stream?: MediaStream) {
   return track?.readyState === 'live' && !track.muted ? stream : undefined
 }
 
-const rates = [32000, 160000, 1200000]
+type Limits = ReturnType<typeof planUploads>['limits']
+type EncodingState = { applied?: Limits[number]; pending: boolean; retryAt: number }
 
 /**
  * One connection per active pair. The lower ID always offers; the three
@@ -30,6 +32,7 @@ class Link {
   failedAt = 0
   candidates: RTCIceCandidateInit[] = []
   receiveQueue = Promise.resolve()
+  private encoding: EncodingState[] = slots.map(() => ({ pending: false, retryAt: 0 }))
   sent = new Map<RTCRtpSender, MediaStreamTrack | null>()
   received: Partial<Record<Device, MediaStream>> = {}
   gain?: GainNode
@@ -114,16 +117,10 @@ class Link {
         }
         for (const candidate of this.candidates) await this.addCandidate(candidate)
         this.candidates.length = 0
-        channels.forEach(({ sender, receiver }, i) => {
+        channels.forEach(({ receiver }, i) => {
           const { track } = receiver
           this.received[slots[i]] = new MediaStream([track])
           track.onended = track.onunmute = track.onmute = this.refresh
-          const params = sender.getParameters()
-          if (params.encodings?.length) {
-            params.encodings[0].maxBitrate = rates[i]
-            // Older engines can lack encoding controls. Capture size is also constrained.
-            void sender.setParameters(params).catch(() => {})
-          }
         })
         this.refresh()
       })
@@ -132,11 +129,33 @@ class Link {
       })
   }
 
-  sync(tracks: (MediaStreamTrack | null)[]) {
+  private async applyLimit(sender: RTCRtpSender, state: EncodingState, limit: Limits[number]) {
+    state.pending = true
+    try {
+      const params = sender.getParameters()
+      if (!params.encodings?.length) return
+      Object.assign(params.encodings[0], limit)
+      await sender.setParameters(params)
+      state.applied = limit
+    } catch {
+      // A transient rejection must not leave the previous budget in place
+      // forever. Avoid retrying unsupported parameters on every movement.
+      state.retryAt = Date.now() + 1000
+    } finally {
+      state.pending = false
+    }
+  }
+
+  sync(tracks: (MediaStreamTrack | null)[], limits: Limits) {
     if (!this.pc.remoteDescription || this.pc.signalingState !== 'stable') return
     this.pc.getTransceivers().forEach(({ sender }, i) => {
       const next = tracks[i]
-      if (this.sent.get(sender) === next) return
+      // A change of tier needs no new tracks or SDP negotiation. Never
+      // delay a detach while waiting for an optional encoding adjustment.
+      const state = this.encoding[i]
+      if (next && !state.pending && state.applied !== limits[i] && Date.now() >= state.retryAt)
+        void this.applyLimit(sender, state, limits[i])
+      if ((this.sent.get(sender) ?? null) === next) return
       this.sent.set(sender, next)
       void sender.replaceTrack(next).catch(() => {
         // A failed detach must never continue sending outside the room.
@@ -181,6 +200,10 @@ class Link {
 }
 
 export class OfficeMedia {
+  private uploads: ReturnType<typeof planUploads>['audience'] = new Map()
+  get audience() {
+    return this.uploads
+  }
   readonly streams = new Map<string, Videos>()
   readonly speaking = new Set<string>()
   private live: Partial<Record<Device, MediaStream>> = {}
@@ -384,8 +407,8 @@ export class OfficeMedia {
       return
     }
     this.granted = true
-    this.options.change()
     this.refresh()
+    this.options.change()
   }
 
   private set(kind: Device, stream?: MediaStream) {
@@ -424,8 +447,8 @@ export class OfficeMedia {
         this.input.connect(this.analyser)
       }
     }
-    this.options.change()
     this.refresh()
+    this.options.change()
   }
 
   update(self: Player, others: Player[], yaw: number) {
@@ -450,7 +473,9 @@ export class OfficeMedia {
     if (this.stopped) return
     if (!this.self) return this.updateActivity()
     const self = { ...this.self, audio: this.mic, video: this.camera, share: this.sharing }
-    const people = [self, ...this.others]
+    const { connection } = navigator as Navigator & { connection?: ConnectionHint }
+    const { people, audience, limits } = planUploads(self, this.others, connection)
+    this.uploads = audience
     let changed = false
     const stale = new Set(this.peers.keys())
     if (self.presence === 'ok')
@@ -463,24 +488,13 @@ export class OfficeMedia {
         if (!(self.audio || self.video || self.share || other.audio || other.video || other.share))
           continue
         const inside = d < 8
-        const outgoing = outgoingTo(self, other, people)
+        const outgoing = audience.get(id)
         const receiveCamera = wantsVideo(self, people, other, 'video')
         const receiveScreen = wantsVideo(self, people, other, 'share')
         // Do not allocate idle ICE/TURN connections between two cameras
         // when neither has a subscription. Preserve existing links in the
         // half-metre outer band but remove every track immediately.
-        if (
-          inside &&
-          !(
-            self.audio ||
-            other.audio ||
-            outgoing.video ||
-            outgoing.share ||
-            receiveCamera ||
-            receiveScreen
-          )
-        )
-          continue
+        if (inside && !(outgoing || other.audio || receiveCamera || receiveScreen)) continue
         if (
           peer &&
           (peer.pc.signalingState === 'closed' ||
@@ -515,11 +529,14 @@ export class OfficeMedia {
         stale.delete(id)
         const { gain, pan } = spatialAudio(other.x - self.x, other.z - self.z, this.yaw)
         peer.mix(this.context, other.audio ? gain : 0, pan)
-        peer.sync([
-          (outgoing.audio && this.live.mic?.getAudioTracks()[0]) || null,
-          (outgoing.video && this.live.camera?.getVideoTracks()[0]) || null,
-          (outgoing.share && this.live.share?.getVideoTracks()[0]) || null,
-        ])
+        peer.sync(
+          [
+            (outgoing?.audio && this.live.mic?.getAudioTracks()[0]) || null,
+            (outgoing?.video && this.live.camera?.getVideoTracks()[0]) || null,
+            (outgoing?.share && this.live.share?.getVideoTracks()[0]) || null,
+          ],
+          limits,
+        )
         const camera = receiveCamera ? liveVideo(peer.received.camera) : undefined
         const share = receiveScreen ? liveVideo(peer.received.share) : undefined
         const previous = this.streams.get(id)
@@ -543,6 +560,7 @@ export class OfficeMedia {
     this.others = []
     for (const peer of this.peers.values()) peer.close()
     this.peers.clear()
+    this.uploads.clear()
     this.streams.clear()
     this.speaking.clear()
     // A reconnect may place us near different people. Never resume screen

@@ -87,14 +87,14 @@ bun run dev
 
 ## 検証
 
-PR と main の更新時に [GitHub Actions で静的解析と単体テストを実行](docs/quality.md)します。ローカルでも同じコマンドで検証できます。
+PR と main の更新時に [GitHub Actions で静的解析、単体テスト、E2E、描画比較と配布物の検証を実行](docs/quality.md)します。ローカルでも同じコマンドで検証できます。
 
 | コマンド | 内容 |
 | --- | --- |
 | `bun run check` | クライアント、Worker、スクリプト、テストの型チェック |
 | `bun run lint` / `bun run format:check` | Vite+ で静的解析と書式の確認 |
 | `bun run test:coverage` | 単体テストを実行し、行カバレッジが90%以上あるか確認 |
-| `bun run test:mutation` | [ミューテーションテスト](docs/quality.md#ミューテーションテスト)で認証、配信先、経路探索など8ファイルの変更をテストで検出できるか確認 |
+| `bun run test:mutation` | [ミューテーションテスト](docs/quality.md#ミューテーションテスト)で認証、配信先、経路探索など9ファイルの変更をテストで検出できるか確認 |
 | `bun run test` | アカウント、認証、保存、入室位置、全席への経路、着席の競合、カメラの向き、段差、壁の表示、時間帯別の光、音量、映像の配信先 |
 | `bun run e2e` | 5173 番で一時サーバーを起動し、Chromium の別々のセッションで操作を確認 |
 | `bun tests/capacity.ts` | 5186 番で一時サーバーを起動し、50人同時の着席・画面共有の競合、チャット再送、45席の利用、51人目の入室制限を確認 |

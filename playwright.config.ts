@@ -1,23 +1,26 @@
 import { defineConfig } from '@playwright/test'
-import { existsSync } from 'node:fs'
+import { chromiumOptions } from './tests/chromium'
+
 export default defineConfig({
   testDir: './e2e',
   workers: 1,
+  forbidOnly: !!process.env.CI,
+  updateSnapshots: 'none',
+  snapshotPathTemplate: '{testDir}/{testFilePath}-snapshots/{arg}{ext}',
+  reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'list',
   timeout: 90000,
   expect: { timeout: 15000 },
   use: {
     baseURL: process.env.BASE_URL || 'http://127.0.0.1:5173',
     launchOptions: {
-      executablePath:
-        process.env.CHROMIUM_PATH ||
-        (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+      ...chromiumOptions,
       args: [
+        ...chromiumOptions.args,
         '--use-fake-ui-for-media-stream',
         '--use-fake-device-for-media-stream',
-        '--enable-unsafe-swiftshader',
-        '--disable-dev-shm-usage',
       ],
     },
+    trace: process.env.CI ? 'retain-on-failure' : 'off',
     screenshot: 'only-on-failure',
   },
   webServer: process.env.BASE_URL

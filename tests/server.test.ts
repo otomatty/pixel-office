@@ -716,3 +716,61 @@ test('自分や切断済みの相手にはノックできず、休止復帰後�
     setSystemTime()
   }
 })
+
+test('同じ位置や機器の再通知は省き、変更と集中時の配信停止を休止後も維持する', () => {
+  const {
+    sockets: [sender, other],
+    wake,
+  } = connectedPair()
+  let room = wake()
+  const update = (patch: unknown) =>
+    room.receive(room.peers.get(sender.id)!.socket, JSON.stringify({ type: 'update', patch }))
+  const first = { x: 0, z: 2, audio: true, video: true, share: true, speaking: true }
+  update(first)
+  update(first)
+  room = wake()
+  update(first)
+  expect(other.messages).toEqual([{ type: 'update', id: sender.id, patch: first }])
+  update({ ...first, speaking: false })
+  expect(other.messages.at(-1)).toEqual({
+    type: 'update',
+    id: sender.id,
+    patch: { speaking: false },
+  })
+  update({ presence: 'focus' })
+  expect(other.messages.at(-1)).toEqual({
+    type: 'update',
+    id: sender.id,
+    patch: { presence: 'focus', audio: false, video: false, share: false },
+  })
+  expect(wake().peers.get(sender.id)!.player).toMatchObject({
+    presence: 'focus',
+    audio: false,
+    video: false,
+    share: false,
+    speaking: false,
+  })
+  expect(sender.messages).toEqual([])
+  other.readyState = WebSocket.CLOSED
+  update({ presence: 'ok' })
+  expect(other.messages.length).toBe(3)
+})
+
+test('片方の座標だけが変わっても位置は常に一組で送り、向きだけの変更には含めない', () => {
+  const {
+    sockets: [sender, other],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const move = (patch: unknown) =>
+    room.receive(room.peers.get(sender.id)!.socket, JSON.stringify({ type: 'update', patch }))
+  move({ x: 1 })
+  move({ z: 2 })
+  move({ x: 1, z: 2, dir: 1 })
+  move({ dir: 1 })
+  expect(other.messages).toEqual([
+    { type: 'update', id: sender.id, patch: { x: 1, z: spawn.z } },
+    { type: 'update', id: sender.id, patch: { x: 1, z: 2 } },
+    { type: 'update', id: sender.id, patch: { dir: 1 } },
+  ])
+})
