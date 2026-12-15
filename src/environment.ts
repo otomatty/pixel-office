@@ -7,9 +7,9 @@ import {
   desks,
   meeting,
   meetingRows,
-  seatById,
   sofas,
   stools,
+  type Point,
   type Seat,
 } from './seats'
 import { buildFloor, floorPlan } from './floor'
@@ -486,10 +486,9 @@ export function buildOffice(scene: THREE.Scene) {
     update(
       renderer: THREE.WebGLRenderer,
       camera: THREE.PerspectiveCamera,
-      player: { x: number; z: number; seat?: string | null },
+      player: Point,
       distance: number,
     ) {
-      lighting.seatHeight.value = seatById(player.seat)?.height ?? 0
       lighting.hero.set(player.x, floorHeight(player.x, player.z) + 0.85, player.z)
       lighting.renderShadow(renderer, camera)
       for (const { group, wall, hasWindows } of facades) {

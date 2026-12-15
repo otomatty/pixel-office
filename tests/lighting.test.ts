@@ -101,7 +101,7 @@ test('カメラの回転では影を描き直さず、歩行・段差・退出�
   light.dispose()
 })
 
-test('Three.js の標準シェーダーに家具の透過と床の影を組み込み、人物と日照を共有する', () => {
+test('家具は床と同じ不透明な描画で影を受け、壁や人物と日照を共有する', () => {
   const scene = new THREE.Scene()
   const wall = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
   const floor = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
@@ -118,11 +118,13 @@ test('Three.js の標準シェーダーに家具の透過と床の影を組み�
     return shader
   }
   const materials = [desk, floor, wall, sprite].map((mesh) => mesh.material)
-  expect(new Set(materials.map((m) => m.customProgramCacheKey())).size).toBe(4)
+  expect(desk.material.customProgramCacheKey()).toBe(floor.material.customProgramCacheKey())
+  expect(new Set(materials.map((m) => m.customProgramCacheKey())).size).toBe(3)
   const [furniture, ground, architecture, character] = materials.map(compile)
-  expect(furniture.fragmentShader).toContain('cameraPosition-hero')
-  expect(furniture.uniforms.seatHeight).toBe(light.seatHeight)
-  expect(ground.fragmentShader).not.toContain('cameraPosition-hero')
+  expect(furniture.fragmentShader).toBe(ground.fragmentShader)
+  expect(furniture.fragmentShader).toContain('#include <clipping_planes_fragment>')
+  expect(furniture.uniforms).not.toHaveProperty('hero')
+  expect(furniture.uniforms).not.toHaveProperty('seatHeight')
   expect(ground.fragmentShader).toContain('texture2D(actorShadow')
   expect(architecture.fragmentShader).not.toContain('texture2D(actorShadow')
   expect(character.vertexShader).toContain('rimOffset =')
