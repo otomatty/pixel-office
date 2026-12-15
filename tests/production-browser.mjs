@@ -34,7 +34,10 @@ export async function smoke(origin, email, staging) {
     await page.goto(callback.href)
     const button = (name) => page.getByRole('button', { name, exact: true })
     await button('次へ').click()
-    await button('オフィスに入る').click()
+    const [socket] = await Promise.all([
+      page.waitForEvent('websocket', (ws) => new URL(ws.url()).pathname === '/api/ws'),
+      button('オフィスに入る').click(),
+    ])
     await page.locator('.link-state.live').waitFor()
     await expect(page.locator('.nameplate')).toHaveCount(1)
     expect(diagnosticAssets).toEqual([])
@@ -60,6 +63,12 @@ export async function smoke(origin, email, staging) {
       expect(result).toBe(true)
     }
     await button('診断を終了').click()
+    // A local exit must finish the close handshake before a fresh visit.
+    await button('退出').click()
+    await Promise.all([socket.waitForEvent('close', { timeout: 5000 }), button('退出する').click()])
+    await button('オフィスに入る').click()
+    await page.locator('.link-state.live').waitFor()
+    await expect(page.locator('.nameplate')).toHaveCount(1)
     await button('チャット').click()
     await page.getByPlaceholder('メッセージを入力').fill('本番ビルドの確認')
     await button('送信').click()
@@ -70,7 +79,7 @@ export async function smoke(origin, email, staging) {
     await signIn.waitFor()
     expect(errors).toEqual([])
     console.log(
-      'Production browser verified: secure cookies, first login, WebGL, WebSocket, chat and logout.',
+      'Production browser verified: secure cookies, login, WebGL, WebSocket close and re-entry, chat and logout.',
     )
   } finally {
     await browser.close()

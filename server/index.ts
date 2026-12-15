@@ -260,6 +260,9 @@ export class Office extends DurableObject<Env> {
   }
   webSocketClose(socket: WebSocket) {
     this.room.close(socket)
+    // Some hibernatable sockets still need a reply when the client leaves.
+    // Runtimes that already completed the handshake report CLOSED.
+    if (socket.readyState === WebSocket.CLOSING) socket.close(1000)
   }
   webSocketError(socket: WebSocket) {
     this.room.close(socket)
