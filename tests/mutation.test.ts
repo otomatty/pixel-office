@@ -13,6 +13,7 @@ test('PR の検証範囲外やテストの除外、基準画像・検査設定�
   expect(notes.join('')).not.toContain('新しい名前')
   expect(reviewChecks(['.github/workflows/ci.yml'], '+test.describe.only(')).toHaveLength(2)
   expect(reviewChecks([], '+  maxDiffPixelRatio: 0.01,')).toHaveLength(1)
+  expect(reviewChecks([], "+  const fixture = 'maxDiffPixelRatio: 0.01'")).toEqual([])
   expect(reviewChecks([], "+  const fixture = 'test.skip()'")).toEqual([])
 })
 

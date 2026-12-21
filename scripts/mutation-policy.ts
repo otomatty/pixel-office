@@ -61,7 +61,7 @@ export function reviewChecks(changed: string[], testDiff: string) {
     notes.push('テストの除外や絞り込みが追加されました。理由と代替の検証を確認してください。')
   if (
     changed.some((path) => path.includes('-snapshots/')) ||
-    /^[+-].*\b(?:threshold|maxDiffPixels|maxDiffPixelRatio)\s*:/m.test(testDiff)
+    /^[+-][ \t]*(?:threshold|maxDiffPixels|maxDiffPixelRatio)\s*:/m.test(testDiff)
   )
     notes.push('基準画像や画像比較の判定条件が変わりました。変更前後の描画を比較してください。')
   if (
