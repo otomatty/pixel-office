@@ -12,7 +12,7 @@ async function setup(page: Page) {
       await route.fulfill({ response, json: { ...session, iceServers: JSON.parse(servers) } })
     })
   }
-  await page.addInitScript(() => {
+  await page.addInitScript((relayOnly) => {
     const Peer = window.RTCPeerConnection
     const peers: RTCPeerConnection[] = []
     const Audio = window.AudioContext
@@ -26,7 +26,7 @@ async function setup(page: Page) {
     }
     window.RTCPeerConnection = class extends Peer {
       constructor(config?: RTCConfiguration) {
-        super(config)
+        super(relayOnly ? { ...config, iceTransportPolicy: 'relay' } : config)
         peers.push(this)
       }
       override getStats(selector?: MediaStreamTrack | null) {
@@ -34,7 +34,7 @@ async function setup(page: Page) {
         return super.getStats(selector)
       }
     }
-  })
+  }, !!servers)
 }
 
 type TestWindow = Window & { peers: RTCPeerConnection[]; contexts: AudioContext[] }
@@ -61,7 +61,7 @@ test('音声処理の休止中でもテスト音とマイク入力を再開し�
   await expect.poll(() => audioState(page)).toBe('suspended')
 })
 
-test('近くの2人でカメラ・画面共有・音声を開始し、通信を停止できる', async ({
+test('@relay 近くの2人でカメラ・画面共有・音声を開始し、通信を停止できる', async ({
   page,
   browser,
   baseURL,

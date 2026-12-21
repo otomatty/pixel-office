@@ -43,6 +43,39 @@ export function mutationTargets(changed?: string[]) {
   return files.filter((file) => changed.includes(file))
 }
 
+// A green job can still leave browser-only behavior outside the mutation run.
+// Report review prompts without echoing diffs or untrusted filenames into CI.
+export function reviewChecks(changed: string[], testDiff: string) {
+  const notes: string[] = []
+  if (
+    changed.some(
+      (path) => /^(src|server)\/.*\.ts$/.test(path) && !Object.hasOwn(minimumScore, path),
+    )
+  )
+    notes.push(
+      'ミューテーション対象外の実装が変わりました。対応する単体・ブラウザ試験を確認してください。',
+    )
+  if (/^-\s*(?:test|it|describe)\s*[.(]/m.test(testDiff))
+    notes.push('テスト定義の削除や変更があります。従来の検証内容が残っているか確認してください。')
+  if (/^\+[ \t]*(?:test|it|describe)(?:\.describe)?\.(?:skip|fixme|only|todo)\b/m.test(testDiff))
+    notes.push('テストの除外や絞り込みが追加されました。理由と代替の検証を確認してください。')
+  if (
+    changed.some((path) => path.includes('-snapshots/')) ||
+    /^[+-].*\b(?:threshold|maxDiffPixels|maxDiffPixelRatio)\s*:/m.test(testDiff)
+  )
+    notes.push('基準画像や画像比較の判定条件が変わりました。変更前後の描画を比較してください。')
+  if (
+    changed.some(
+      (path) =>
+        path.startsWith('.github/workflows/') ||
+        path.startsWith('scripts/') ||
+        ['playwright.config.ts', 'package.json', 'bunfig.toml'].includes(path),
+    )
+  )
+    notes.push('検証や公開の設定が変わりました。対象、しきい値、使用する権限を確認してください。')
+  return notes
+}
+
 // Stryker counts an infinite loop (Timeout) as detected. Never count tool failures as kills.
 export function measure(statuses: string[], minimum: number) {
   const killed = statuses.filter((status) => status === 'Killed').length

@@ -73,3 +73,5 @@ Durable Object はアカウントごとに残り 10 分を超える認証情報�
 `bun test tests/proximity.test.ts` で減衰・定位・配信対象を確認できます。`bun run e2e e2e/media.spec.ts` は Chromium で別々のセッションを 2 つ立ち上げ、仮想機器の切替とシグナリングを確認します。カメラ・画面共有の映像のデコードと音声パケット受信を確認します。ICE 候補がなくテスト用 TURN も未設定の場合、テスト結果はスキップになります。直接接続できない環境では `MEDIA_TEST_ICE_SERVERS` にテスト専用 TURN の配列を設定してください。
 
 `bun test tests/turn.test.ts` で有効期限、再発行、障害時の挙動を確認します。`bun run e2e e2e/turn.spec.ts` は診断 UI と中断処理を確認し、`MEDIA_TEST_ICE_SERVERS` があれば中継限定の往復試験も実行します。管理キーや本番の認証情報をテストに使わないでください。
+
+Docker と Bash が使える場合は [`bun run e2e:relay`](quality.md) だけで、CI と同じ一時 TURN を使った受信・停止、パケットの往復、認証更新中の映像継続を確認できます。`MEDIA_TEST_ICE_SERVERS` 指定時の 2 人の通話試験も中継に限定されます。
