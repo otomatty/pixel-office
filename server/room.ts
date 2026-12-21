@@ -164,13 +164,17 @@ export class Room {
     if (!peer || peer.socket !== socket) return
     if (typeof raw !== 'string' || raw.length > 32768) return
     if (now - peer.window >= 1000) Object.assign(peer, { window: now, received: 0, posts: 0 })
-    if (++peer.received > 120) return
+    // A burst of ICE candidates can fill the window while presenting. Allow
+    // only a small stop frame from the current presenter after that point.
+    const limited = ++peer.received > 120
+    if (limited && (!peer.player.share || raw.length > 128)) return
     let event: ClientEvent
     try {
       event = JSON.parse(raw)
     } catch {
       return
     }
+    if (limited && !(event?.type === 'share' && event.active === false)) return
     const { player } = peer
     switch (event?.type) {
       case 'ping':

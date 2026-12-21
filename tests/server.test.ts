@@ -869,3 +869,41 @@ test('デモと招待の識別子を Google の識別子と別に扱う', () => 
     expect(db.google({ ...member, email, sub }, owner.email)).toBeUndefined()
   }
 })
+
+test('通信が集中した直後の共有停止で次の発表者に交代できる', () => {
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const first = room.peers.get(a.id)!.socket
+  const second = room.peers.get(b.id)!.socket
+  const now = Date.now()
+  setSystemTime(now)
+  try {
+    const send = (event: unknown) => room.receive(first, JSON.stringify(event))
+    send({ type: 'share', active: true, request: 1 })
+    expect(a.messages.at(-1)).toMatchObject({ type: 'share', accepted: true })
+    const signal = { type: 'signal', to: b.id, data: { session: 'test', candidate: {} } }
+    for (let i = 1; i < 120; i++) send(signal)
+    const replies = a.messages.length
+    send({ type: 'ping' })
+    send({ type: 'share', active: true, request: 2 })
+    send({ type: 'update', patch: { share: false } })
+    send({ type: 'share', active: false, request: 'invalid' })
+    const stop = JSON.stringify({ type: 'share', active: false, request: 2 })
+    room.receive(first, stop.padEnd(129))
+    expect(a.messages).toHaveLength(replies)
+    expect(room.peers.get(a.id)!.player.share).toBe(true)
+    room.receive(first, stop.padEnd(128))
+    expect(b.messages.at(-1)).toEqual({ type: 'update', id: a.id, patch: { share: false } })
+    expect(wake().peers.get(a.id)!.player.share).toBe(false)
+    send({ type: 'share', active: true, request: 3 })
+    expect(a.messages).toHaveLength(replies)
+    setSystemTime(now + 1500)
+    room.receive(second, JSON.stringify({ type: 'share', active: true, request: 1 }))
+    expect(b.messages.at(-1)).toMatchObject({ type: 'share', accepted: true })
+  } finally {
+    setSystemTime()
+  }
+})
