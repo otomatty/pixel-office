@@ -16,7 +16,7 @@ import {
 import type { Diagnostics } from './diagnostics'
 import type { OfficeView } from './view'
 import { supportsFloor } from './readiness'
-import { floorUnavailable, login, prepareEntry, welcome } from './entry'
+import { floorUnavailable, login, prepareEntry, refreshEntryProfile, welcome } from './entry'
 import { OfficeChat } from './chat'
 import { OfficeMedia } from './media'
 import { OfficeSocket } from './socket'
@@ -118,7 +118,8 @@ function openAvatar() {
       if (view) {
         profile()
         roster()
-      } else prepare()
+      } else if (session === generation) prepare()
+      else refreshEntryProfile(me)
     },
   )
 }

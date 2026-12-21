@@ -69,6 +69,12 @@ export function floorUnavailable() {
   )
 }
 
+export function refreshEntryProfile(me: Profile) {
+  const row = $('#entry-profile', ui)
+  if (!row) return
+  row.innerHTML = `${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}`
+}
+
 export function prepareEntry(
   me: Profile,
   media: OfficeMedia,
@@ -79,7 +85,7 @@ export function prepareEntry(
   welcome(
     '入室の準備',
     `
-    <div class="person">${portrait(me.avatar)}<div class="grow">${escape(me.name)}</div>${action('avatar', '見た目を変更', '見た目を変更', 'btn small')}</div>
+    <div class="person" id="entry-profile"></div>
     ${iceInvalid ? '<p class="warning">通話の中継設定に問題があります。直接接続できない相手には音声・映像が届きません。管理者にご連絡ください。</p>' : ''}
     ${limits.length ? '<p class="warning">' + limits.join(' ') + ' チャットは利用できます。</p>' : ''}
     <div id="preview"></div>
@@ -93,6 +99,7 @@ export function prepareEntry(
     ${action('enter', 'オフィスに入る', 'オフィスに入る ' + icon(ArrowRight), 'btn primary full')}
     ${action('logout', 'ログアウト', 'ログアウト', 'row center')}`,
   )
+  refreshEntryProfile(me)
   for (const kind of ['camera', 'mic'] as const) {
     const select = $<HTMLSelectElement>('select[name=' + kind + ']', ui)
     select.onchange = () => {

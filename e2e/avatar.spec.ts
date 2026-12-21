@@ -119,6 +119,47 @@ test('保存の応答が遅れても表示名と見た目は送信順に更新�
   expect(saved.avatar.hair).not.toBe(first.avatar.hair)
 })
 
+test('退出後に届いた保存結果を準備画面と再入室後の名札・編集画面に反映する', async ({ page }) => {
+  await page.goto('/')
+  await editor(page)
+  let committed!: () => void
+  let release!: () => void
+  const saved = new Promise<void>((resolve) => {
+    committed = resolve
+  })
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/profile',
+    async (route) => {
+      const response = await route.fetch()
+      committed()
+      await gate
+      await route.fulfill({ response })
+    },
+    { times: 1 },
+  )
+  await page.getByRole('textbox', { name: '表示名' }).fill('新しい名札')
+  await button(page, '次の髪型').click()
+  const hair = await page.locator('#value-hair').innerText()
+  try {
+    await button(page, '保存').click()
+    await saved
+    await page.keyboard.press('Escape')
+    await button(page, '退出').click()
+    await button(page, '退出する').click()
+    await expect(page.getByText('入室の準備')).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.locator('#ui .person .grow')).toHaveText('新しい名札')
+  await button(page, 'オフィスに入る').click()
+  await expect(page.locator('.nameplate.self')).toHaveText('新しい名札')
+  await editor(page)
+  await expect(page.locator('#value-hair')).toHaveText(hair)
+})
+
 test('見た目の変更を保存せずに閉じると元のプレビューに戻る', async ({ page }) => {
   await page.goto('/')
   await editor(page)
