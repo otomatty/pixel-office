@@ -11,19 +11,20 @@ type Attachment = {
   saved: number
   knocked: number
 }
-type Peer = Attachment & { socket: WebSocket; window: number; received: number; posts: number }
+type Connection = Attachment & { socket: WebSocket }
+type Peer = Connection & { window: number; received: number; posts: number }
 
 function send(socket: WebSocket, event: ServerEvent) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
 }
 
-function persist({ player, expires, token, saved, knocked, socket }: Peer) {
+function persist({ player, expires, token, saved, knocked, socket }: Connection) {
   socket.serializeAttachment({ player, expires, token, saved, knocked } satisfies Attachment)
 }
 
 export class Room {
   readonly peers = new Map<string, Peer>()
-  private readonly closing = new Map<string, Pick<Peer, 'player' | 'socket'>>()
+  private readonly closing = new Map<string, Connection>()
   readonly store: Store
 
   constructor(private ctx: DurableObjectState) {
@@ -35,7 +36,7 @@ export class Room {
       // The close callback can wake the room. Keep the final position out of
       // the live roster until the callback consumes it exactly once.
       if (socket.readyState !== WebSocket.OPEN) {
-        this.closing.set(state.player.id, { player: state.player, socket })
+        this.closing.set(state.player.id, { ...state, socket })
         continue
       }
       this.peers.set(state.player.id, { ...state, socket, window: 0, received: 0, posts: 0 })
@@ -129,7 +130,10 @@ export class Room {
     // A late close still checkpoints the avatar and can supply a reconnect's
     // player. Keep the final position, direction and presence from the socket.
     const pending = this.closing.get(user.id)
-    if (pending) Object.assign(pending.player, { name: user.name, avatar: user.avatar })
+    if (pending) {
+      Object.assign(pending.player, { name: user.name, avatar: user.avatar })
+      persist(pending)
+    }
     const peer = this.peers.get(user.id)
     if (!peer) return
     peer.player = publicPlayer(user)

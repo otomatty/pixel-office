@@ -838,8 +838,10 @@ test('退出待ちに保存したアバターを最後の位置保存で巻き�
   resumed.store.save(updated)
   resumed.updateProfile(updated)
   expect(b.messages.some((event) => event.type === 'join')).toBe(false)
-  resumed.close(socket)
-  expect(resumed.store.session(token)!.user).toMatchObject({ name: '変更後', avatar, z: 3, dir: 1 })
+  // The object may hibernate a second time before the close event arrives.
+  const next = wake()
+  next.close(socket)
+  expect(next.store.session(token)!.user).toMatchObject({ name: '変更後', avatar, z: 3, dir: 1 })
 })
 
 test('期限ちょうどに接続を失効させ、切断開始後は個別の応答も送らない', () => {
