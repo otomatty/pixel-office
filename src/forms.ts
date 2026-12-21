@@ -30,7 +30,7 @@ const keys = Object.keys(parts) as (keyof Avatar)[]
 // The editor may be closed and reopened before the previous PATCH returns.
 let avatarWrite = Promise.resolve()
 
-export function editAvatar(user: Profile, current: () => boolean, onSaved: () => void) {
+export function editAvatar(user: Profile, accountActive: () => boolean, onSaved: () => void) {
   const draft = { ...user.avatar }
   openPanel(
     'avatar',
@@ -98,16 +98,15 @@ export function editAvatar(user: Profile, current: () => boolean, onSaved: () =>
     if (!name) return tip('表示名を入力してください')
     const snapshot = { name, avatar: { ...draft } }
     const write: Promise<void> = avatarWrite.then(async () => {
-      if (!current()) return
+      if (!accountActive()) return
       try {
         const updated = await api<Profile>('profile', 'PATCH', snapshot)
-        // Leaving the floor keeps the same profile. A completed write still
-        // belongs to it, but must never dismiss a newer editor.
+        if (!accountActive()) return
         Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
-        if (current() && write === avatarWrite && panel.contains(form)) closePanel()
+        if (write === avatarWrite && panel.contains(form)) closePanel()
         onSaved()
       } catch (err) {
-        if (current() && write === avatarWrite) tip((err as Error).message)
+        if (accountActive() && write === avatarWrite) tip((err as Error).message)
       }
     })
     avatarWrite = write

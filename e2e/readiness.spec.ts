@@ -116,7 +116,9 @@ test('ログアウト通信の完了前にカメラを止め、失敗時は再�
   expect((await (await page.request.get('/api/session')).json()).user).toBeNull()
 })
 
-test('ログアウト後にアバター保存の応答が届いても入室画面を開き直さない', async ({ page }) => {
+test('ログアウト後にアバター保存の応答が届いても次の保存を送らず入室画面を開き直さない', async ({
+  page,
+}) => {
   await page.goto('/?ready')
   await page.getByRole('button', { name: '見た目を変更' }).click()
   let release!: () => void
@@ -127,7 +129,9 @@ test('ログアウト後にアバター保存の応答が届いても入室画�
   const sent = new Promise<void>((resolve) => {
     saved = resolve
   })
+  let writes = 0
   await page.route('**/api/profile', async (route) => {
+    writes++
     const response = await route.fetch()
     saved()
     await gate
@@ -138,6 +142,8 @@ test('ログアウト後にアバター保存の応答が届いても入室画�
   try {
     await page.getByRole('button', { name: '保存' }).click()
     await sent
+    await page.getByRole('textbox', { name: '表示名' }).fill('未送信の名前')
+    await page.getByRole('button', { name: '保存' }).click()
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'ログアウト' }).click()
     await expect(login).toBeVisible()
@@ -147,4 +153,5 @@ test('ログアウト後にアバター保存の応答が届いても入室画�
   await (await received).finished()
   await expect(login).toBeVisible()
   await expect(page.locator('#preview')).toHaveCount(0)
+  expect(writes).toBe(1)
 })

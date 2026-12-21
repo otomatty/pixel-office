@@ -79,6 +79,7 @@ let remoteFrame = 0
 let firstJoin = true
 let entering = false
 let generation = 0
+let sessionEnded = false
 let loggingOut = false
 let knock: { from: string; dismiss: () => void } | undefined
 
@@ -110,15 +111,15 @@ async function start() {
   else prepare()
 }
 function openAvatar() {
-  const session = generation
+  const floor = generation
   editAvatar(
     me,
-    () => session === generation,
+    () => !sessionEnded,
     () => {
       if (view) {
         profile()
         roster()
-      } else if (session === generation) prepare()
+      } else if (floor === generation) prepare()
       else refreshEntryProfile(me)
     },
   )
@@ -228,7 +229,9 @@ function endDiagnostics() {
   diagnostics = undefined
 }
 
-function stop() {
+function stop(reason: 'leave' | 'logout' | 'disconnect' | 'pagehide') {
+  // Leaving for the preparation screen keeps the account and its queued saves.
+  if (reason !== 'leave') sessionEnded = true
   endDiagnostics()
   generation++
   settings.leave()
@@ -251,7 +254,7 @@ function stop() {
 }
 function lost(code: number) {
   if ([4001, 4002, 4003].includes(code)) {
-    stop()
+    stop('disconnect')
     welcome(
       (
         {
@@ -551,7 +554,7 @@ async function dispatch(id: string) {
       break
     case 'confirm':
       void saveSettings(me.settings).catch((err) => tip(err.message))
-      stop()
+      stop('leave')
       initMedia()
       prepare()
       break
@@ -559,7 +562,7 @@ async function dispatch(id: string) {
       if (loggingOut) return
       loggingOut = true
       // End capture and clear private content immediately, including offline.
-      stop()
+      stop('logout')
       const session = generation
       tip('')
       welcome('ログアウトしています…', '')
@@ -666,7 +669,7 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
 document.addEventListener('pointerdown', () => media?.resume())
 document.addEventListener('keydown', () => media?.resume(), { once: true })
 window.addEventListener('pagehide', () => {
-  if (media) stop()
+  if (me) stop('pagehide')
 })
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload()
