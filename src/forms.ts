@@ -208,6 +208,9 @@ export async function admin() {
   let members: Member[] = []
   let request = 0
   let selected = ''
+  // A later refresh can supersede the one started by a failed DELETE.
+  // Keep each failure until a current list confirms what is still present.
+  const failedRemovals = new Map<string, string>()
   function showLink(member: Member, link: string) {
     selected = member.id
     url.innerHTML =
@@ -271,8 +274,8 @@ export async function admin() {
             await api('members/' + encodeURIComponent(member.id), 'DELETE')
           } catch (err) {
             // The deletion may have committed before the reply was lost.
-            const latest = await refresh()
-            if (latest?.some((m) => m.id === member.id)) tip((err as Error).message)
+            failedRemovals.set(member.id, (err as Error).message)
+            await refresh()
             return
           }
           if (!list.isConnected) return
@@ -296,7 +299,9 @@ export async function admin() {
       if (!members.some((m) => m.invited && m.id === selected)) url.replaceChildren()
       search.oninput = render
       render()
-      return result
+      const errors = new Set(members.map((m) => failedRemovals.get(m.id)).filter(Boolean))
+      failedRemovals.clear()
+      if (errors.size) tip([...errors].join(' '))
     } catch (err) {
       if (!list.isConnected || current !== request) return
       search.oninput = null
