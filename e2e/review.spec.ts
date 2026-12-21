@@ -241,3 +241,68 @@ test('再接続後は古い共有ピッカーの結果を破棄し、新しい�
     shared: true,
   })
 })
+
+for (const kind of ['mic', 'camera'] as const) {
+  test('機器の変更中に接続を失った場合、古い入力を自動で再送しない ' + kind, async ({ page }) => {
+    await page.goto('/?ready')
+    await expect(page.locator('#preview')).toBeAttached()
+    const result = await page.evaluate(
+      async ({ url, kind }) => {
+        const { LocalDevices } = await import(url)
+        const devices = new LocalDevices(
+          {
+            requestShare: () => false,
+            error: (reason: string) => {
+              throw Error(reason)
+            },
+          },
+          () => {},
+          () => {},
+        )
+        const audio = new AudioContext()
+        const capture = () =>
+          kind === 'mic'
+            ? audio.createMediaStreamDestination().stream
+            : document.createElement('canvas').captureStream()
+        const first = capture()
+        const next = capture()
+        const original = navigator.mediaDevices.getUserMedia
+        try {
+          navigator.mediaDevices.getUserMedia = async () => first
+          await devices.toggle(kind, 'A')
+          devices.leave()
+          if (devices.live[kind] !== first || first.getTracks()[0].readyState !== 'live')
+            throw Error('通常の再接続で選択中の機器を維持できません')
+          let finish!: () => void
+          navigator.mediaDevices.getUserMedia = () =>
+            new Promise<MediaStream>((resolve) => {
+              finish = () => resolve(next)
+            })
+          const switching = devices.switchDevice(kind, 'B')
+          const whileSwitching = first.getTracks()[0].readyState
+          devices.leave()
+          finish()
+          await switching
+          return {
+            whileSwitching,
+            active: !!devices.live[kind],
+            oldState: first.getTracks()[0].readyState,
+            delayedState: next.getTracks()[0].readyState,
+          }
+        } finally {
+          navigator.mediaDevices.getUserMedia = original
+          devices.dispose()
+          for (const track of [...first.getTracks(), ...next.getTracks()]) track.stop()
+          await audio.close()
+        }
+      },
+      { url: '/src/devices.ts', kind },
+    )
+    expect(result).toEqual({
+      whileSwitching: 'ended',
+      active: false,
+      oldState: 'ended',
+      delayedState: 'ended',
+    })
+  })
+}
