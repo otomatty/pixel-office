@@ -75,6 +75,46 @@ test('招待中のメールアドレスを検索してリンクを再表示し�
   expect(denied.headers().location).toBe('/?denied=1')
 })
 
+test('招待の取り消し失敗時は再試行でき、応答消失時は削除済みの招待とリンクが消える', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('設定').click()
+  await button('メンバー管理').click()
+  const email = crypto.randomUUID() + '@example.org'
+  await page.getByPlaceholder('name@example.com').fill(email)
+  await button('招待リンクを作成').click()
+  const row = page.locator('#all-members .person').filter({ hasText: email })
+  const link = page.getByRole('textbox', { name: '招待リンク', exact: true })
+  await expect(link).toBeVisible()
+  const cancel = row.getByRole('button', { name: '招待を取り消す' })
+  await page.route(
+    '**/api/members/*',
+    (route) => route.fulfill({ status: 503, json: { error: '招待を取り消せませんでした' } }),
+    { times: 1 },
+  )
+  page.once('dialog', (dialog) => dialog.accept())
+  await cancel.click()
+  await expect(page.locator('#notice')).toHaveText('招待を取り消せませんでした')
+  await expect(cancel).toBeEnabled()
+  await expect(link).toBeVisible()
+
+  await page.route(
+    '**/api/members/*',
+    async (route) => {
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.abort('timedout')
+    },
+    { times: 1 },
+  )
+  page.once('dialog', (dialog) => dialog.accept())
+  await cancel.click()
+  await expect(row).toHaveCount(0)
+  await expect(link).toHaveCount(0)
+})
+
 test('Google ログインの準備不足、認証失敗、招待対象外を区別する', async ({ page }) => {
   let ready = false
   await page.route('**/api/session', (route) =>

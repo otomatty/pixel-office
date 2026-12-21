@@ -270,14 +270,17 @@ export async function admin() {
           remove.disabled = true
           try {
             await api('members/' + encodeURIComponent(member.id), 'DELETE')
-            if (selected === member.id) url.replaceChildren()
-            members = members.filter((m) => m.id !== member.id)
-            render()
-            await refresh()
           } catch (err) {
-            remove.disabled = false
-            tip((err as Error).message)
+            // The deletion may have committed before the reply was lost.
+            const latest = await refresh()
+            if (latest?.some((m) => m.id === member.id)) tip((err as Error).message)
+            return
           }
+          if (!list.isConnected) return
+          if (selected === member.id) url.replaceChildren()
+          members = members.filter((m) => m.id !== member.id)
+          render()
+          await refresh()
         }
       }
       list.append(row)
@@ -285,6 +288,7 @@ export async function admin() {
     if (!list.childElementCount) list.innerHTML = '<p>該当するメンバーはいません</p>'
   }
   async function refresh() {
+    if (!list.isConnected) return
     const current = ++request
     try {
       const result = await api<Member[]>('members')
@@ -293,9 +297,12 @@ export async function admin() {
       if (!members.some((m) => m.invited && m.id === selected)) url.replaceChildren()
       search.oninput = render
       render()
+      return result
     } catch (err) {
       if (!list.isConnected || current !== request) return
       search.oninput = null
+      summary.textContent = 'メンバー・招待中'
+      url.replaceChildren()
       list.innerHTML = action('retry-list', '再読み込み', '一覧を再読み込み', 'btn full')
       $('button', list).onclick = refresh
       tip((err as Error).message)
