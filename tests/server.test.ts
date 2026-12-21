@@ -604,8 +604,15 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
     room.receive(previous, JSON.stringify({ type: 'update', patch: { z: 3 } }))
     closing.readyState = WebSocket.CLOSING
     const resumed = new Room(ctx)
-    resumed.connect({ ...alice }, 'fresh', expires)
-    expect(resumed.peers.get(alice.id)!.player.z).toBe(3)
+    const updated = { ...alice, name: '再入室', avatar: { ...alice.avatar, hair: 4 } }
+    resumed.store.save(updated)
+    resumed.updateProfile(updated)
+    resumed.connect({ ...updated }, 'fresh', expires)
+    expect(resumed.peers.get(alice.id)!.player).toMatchObject({
+      z: 3,
+      name: updated.name,
+      avatar: updated.avatar,
+    })
     resumed.close(previous)
     expect(resumed.peers.get(alice.id)!.token).toBe('fresh')
 
@@ -814,6 +821,25 @@ test('休止中に切断した接続の最終位置と退出通知を一度だ�
   resumed.close(socket)
   expect(resumed.store.session(token)!.user.z).toBe(2)
   expect(b.messages.filter((m) => m.type === 'leave')).toEqual([{ type: 'leave', id: a.id }])
+})
+
+test('退出待ちに保存したアバターを最後の位置保存で巻き戻さない', () => {
+  const { sockets, wake } = connectedPair()
+  const [a, b] = sockets
+  const room = wake()
+  const socket = room.peers.get(a.id)!.socket
+  const token = room.store.login(a.id)
+  room.receive(socket, JSON.stringify({ type: 'update', patch: { z: 3, dir: 1 } }))
+  a.readyState = WebSocket.CLOSING
+  const resumed = wake()
+  const user = resumed.store.session(token)!.user
+  const avatar = { ...user.avatar, hair: (user.avatar.hair + 1) % 8 }
+  const updated = { ...user, name: '変更後', avatar }
+  resumed.store.save(updated)
+  resumed.updateProfile(updated)
+  expect(b.messages.some((event) => event.type === 'join')).toBe(false)
+  resumed.close(socket)
+  expect(resumed.store.session(token)!.user).toMatchObject({ name: '変更後', avatar, z: 3, dir: 1 })
 })
 
 test('期限ちょうどに接続を失効させ、切断開始後は個別の応答も送らない', () => {

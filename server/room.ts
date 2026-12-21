@@ -126,6 +126,10 @@ export class Room {
   }
 
   updateProfile(user: Profile) {
+    // A late close still checkpoints the avatar and can supply a reconnect's
+    // player. Keep the final position, direction and presence from the socket.
+    const pending = this.closing.get(user.id)
+    if (pending) Object.assign(pending.player, { name: user.name, avatar: user.avatar })
     const peer = this.peers.get(user.id)
     if (!peer) return
     peer.player = publicPlayer(user)
