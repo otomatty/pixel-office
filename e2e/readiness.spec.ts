@@ -54,6 +54,33 @@ test('機器の許可が得られなくても入室はでき、ブラウザの�
   await expect(page.getByRole('button', { name: 'カメラをオン' })).toBeVisible()
 })
 
+test('入室時の設定保存がタイムアウトしたら、再試行で入室できる', async ({ page }) => {
+  await page.goto('/?ready')
+  const enter = page.getByRole('button', { name: 'オフィスに入る' })
+  await expect(enter).toBeVisible()
+  await page.evaluate(() => {
+    const request = window.fetch
+    const timeout = AbortSignal.timeout
+    // Expire only the first save. The next request must use a fresh signal.
+    AbortSignal.timeout = () => timeout(0)
+    window.fetch = async (url, init) => {
+      if (url !== '/api/profile') return request(url, init)
+      window.fetch = request
+      AbortSignal.timeout = timeout
+      const signal = init?.signal
+      if (!signal) throw Error('タイムアウトがありません')
+      signal.throwIfAborted()
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+  })
+  await enter.click()
+  await expect(page.locator('#notice')).toContainText('応答がありません')
+  await enter.click()
+  await expect(page.locator('.link-state.live')).toBeVisible()
+})
+
 test('ログアウト通信の完了前にカメラを止め、失敗時は再試行できる', async ({ page }) => {
   await page.goto('/?ready')
   await page.getByRole('button', { name: 'カメラをオン' }).click()

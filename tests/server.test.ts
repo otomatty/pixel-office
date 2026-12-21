@@ -798,7 +798,10 @@ test('休止復帰時は切断中や状態がない接続を復元せず、退�
 })
 
 test('休止中に切断した接続の最終位置と退出通知を一度だけ処理する', () => {
-  const { sockets: [a, b], wake } = connectedPair()
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
   const room = wake()
   const socket = room.peers.get(a.id)!.socket
   const token = room.store.login(a.id)
