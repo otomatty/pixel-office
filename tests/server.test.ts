@@ -526,7 +526,7 @@ test('デモの初回名は重複せず、再訪時と招待からの入室時�
 
 test('再接続時は旧接続を失効させ、位置を引き継いでも配信は再開しない。満員時は入室を拒否する', () => {
   class Socket {
-    readyState = WebSocket.OPEN
+    readyState: WebSocket['readyState'] = WebSocket.OPEN
     tags: string[] = []
     messages: ServerEvent[] = []
     attachment: unknown
@@ -596,6 +596,18 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
     expect(room.peers.size).toBe(2)
     room.revoke(alice.id)
     expect(current.closed).toEqual({ code: 4001, reason: 'revoked' })
+
+    // The new tab can join before the previous close callback runs.
+    sockets.length = 0
+    const closing = connect(alice)
+    const previous = room.peers.get(alice.id)!.socket
+    room.receive(previous, JSON.stringify({ type: 'update', patch: { z: 3 } }))
+    closing.readyState = WebSocket.CLOSING
+    const resumed = new Room(ctx)
+    resumed.connect({ ...alice }, 'fresh', expires)
+    expect(resumed.peers.get(alice.id)!.player.z).toBe(3)
+    resumed.close(previous)
+    expect(resumed.peers.get(alice.id)!.token).toBe('fresh')
 
     // Simulate 50 already connected members after hibernation.
     sockets.length = 0
@@ -783,6 +795,22 @@ test('休止復帰時は切断中や状態がない接続を復元せず、退�
     getWebSockets: () => [{ readyState: WebSocket.OPEN, deserializeAttachment: () => null }],
   } as unknown as DurableObjectState)
   expect(empty.peers.size).toBe(0)
+})
+
+test('休止中に切断した接続の最終位置と退出通知を一度だけ処理する', () => {
+  const { sockets: [a, b], wake } = connectedPair()
+  const room = wake()
+  const socket = room.peers.get(a.id)!.socket
+  const token = room.store.login(a.id)
+  room.receive(socket, JSON.stringify({ type: 'update', patch: { z: 2 } }))
+  expect(room.store.session(token)!.user.z).toBe(spawn.z)
+  a.readyState = WebSocket.CLOSING
+  const resumed = wake()
+  expect(resumed.peers.has(a.id)).toBe(false)
+  resumed.close(socket)
+  resumed.close(socket)
+  expect(resumed.store.session(token)!.user.z).toBe(2)
+  expect(b.messages.filter((m) => m.type === 'leave')).toEqual([{ type: 'leave', id: a.id }])
 })
 
 test('期限ちょうどに接続を失効させ、切断開始後は個別の応答も送らない', () => {

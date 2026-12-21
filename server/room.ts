@@ -23,15 +23,21 @@ function persist({ player, expires, token, saved, knocked, socket }: Peer) {
 
 export class Room {
   readonly peers = new Map<string, Peer>()
+  private readonly closing = new Map<string, Pick<Peer, 'player' | 'socket'>>()
   readonly store: Store
 
   constructor(private ctx: DurableObjectState) {
     this.store = new Store(ctx.storage.sql)
     // Hibernation can reset the JS instance without closing the sockets.
     for (const socket of ctx.getWebSockets()) {
-      if (socket.readyState !== WebSocket.OPEN) continue
       const state: Attachment | null = socket.deserializeAttachment()
       if (!state) continue
+      // The close callback can wake the room. Keep the final position out of
+      // the live roster until the callback consumes it exactly once.
+      if (socket.readyState !== WebSocket.OPEN) {
+        this.closing.set(state.player.id, { player: state.player, socket })
+        continue
+      }
       this.peers.set(state.player.id, { ...state, socket, window: 0, received: 0, posts: 0 })
     }
   }
@@ -57,10 +63,11 @@ export class Room {
 
   connect(user: Profile, token: string, expires: number) {
     const { 0: client, 1: socket } = new WebSocketPair()
-    const old = this.peers.get(user.id)
+    const old = this.peers.get(user.id) ?? this.closing.get(user.id)
     if (old) {
       Object.assign(user, old.player)
-      this.revoke(user.id, 4002)
+      if (this.peers.has(user.id)) this.revoke(user.id, 4002)
+      else this.close(old.socket)
     }
     this.ctx.acceptWebSocket(socket, [user.id])
     if (this.peers.size >= 50) {
@@ -102,9 +109,10 @@ export class Room {
 
   close(socket: WebSocket) {
     const [id] = this.ctx.getTags(socket)
-    const peer = this.peers.get(id)
+    const peer = this.peers.get(id) ?? this.closing.get(id)
     if (!peer || peer.socket !== socket) return
     this.peers.delete(id)
+    this.closing.delete(id)
     this.store.checkpoint(peer.player)
     this.broadcast({ type: 'leave', id })
   }

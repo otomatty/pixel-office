@@ -50,8 +50,12 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
       sockets[0].emit('pong')
       check(120000)
       const healthy = socket.connected && lost.length === 0
-      check(61000)
+      // The downlink still works, but our ping never reached the server.
+      check(20000)
+      sockets[0].emit('update')
+      check(20000)
       const disconnected = !socket.connected
+      if (!disconnected) throw Error('更新の受信で応答待ちが解除されました')
       window.dispatchEvent(new Event('online'))
       sockets[1].emit('init')
       sockets[0].emit('disconnect')
@@ -78,7 +82,7 @@ test('裏タブでタイマーが遅れた場合は応答を確認し、無応�
     disconnected: true,
     restored: true,
     frames: ['ping', 'ping'],
-    measured: ['send ping', 'receive pong', 'send ping', 'receive init'],
+    measured: ['send ping', 'receive pong', 'send ping', 'receive update', 'receive init'],
     connections: 2,
     lost: 1,
   })
