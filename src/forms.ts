@@ -27,7 +27,10 @@ const parts = {
 }
 const keys = Object.keys(parts) as (keyof Avatar)[]
 
-export function editAvatar(user: Profile, done: () => void) {
+// The editor may be closed and reopened before the previous PATCH returns.
+let avatarWrite = Promise.resolve()
+
+export function editAvatar(user: Profile, current: () => boolean, done: () => void) {
   const draft = { ...user.avatar }
   openPanel(
     'avatar',
@@ -89,18 +92,24 @@ export function editAvatar(user: Profile, done: () => void) {
   }
   draw()
   const form = $<HTMLFormElement>('form', panel)
-  form.onsubmit = async (e) => {
+  form.onsubmit = (e) => {
     e.preventDefault()
-    const name = $<HTMLInputElement>('input[name=name]').value.trim()
+    const name = $<HTMLInputElement>('input[name=name]', form).value.trim()
     if (!name) return tip('表示名を入力してください')
-    try {
-      const updated = await api<Profile>('profile', 'PATCH', { avatar: draft, name })
-      Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
-      if (panel.contains(form)) closePanel()
-      done()
-    } catch (err) {
-      tip((err as Error).message)
-    }
+    const snapshot = { name, avatar: { ...draft } }
+    const write: Promise<void> = avatarWrite.then(async () => {
+      if (!current()) return
+      try {
+        const updated = await api<Profile>('profile', 'PATCH', snapshot)
+        if (!current()) return
+        Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
+        if (write === avatarWrite && panel.contains(form)) closePanel()
+        done()
+      } catch (err) {
+        if (current() && write === avatarWrite) tip((err as Error).message)
+      }
+    })
+    avatarWrite = write
   }
 }
 

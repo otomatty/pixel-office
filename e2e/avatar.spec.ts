@@ -75,6 +75,50 @@ test('ベースと5部位の変更を4方向にプレビューし、保存した
   expect(await previews(page)).toEqual(images)
 })
 
+test('保存の応答が遅れても表示名と見た目は送信順に更新する', async ({ page }) => {
+  await page.goto('/')
+  await editor(page)
+  await page.evaluate(() => {
+    const request = window.fetch
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    Object.assign(window, { release })
+    let count = 0
+    window.fetch = async (url, init) => {
+      if (url !== '/api/profile') return request(url, init)
+      const first = ++count === 1
+      document.body.dataset.writes = String(count)
+      const response = await request(url, init)
+      if (first) {
+        document.body.dataset.saved = 'yes'
+        await gate
+      }
+      return response
+    }
+  })
+  const name = page.getByRole('textbox', { name: '表示名' })
+  await name.fill('最初')
+  await button(page, '保存').click()
+  await expect(page.locator('body')).toHaveAttribute('data-saved', 'yes')
+  const first = await profile(page)
+  await name.fill('最後')
+  await button(page, '次の髪型').click()
+  await button(page, '保存').click()
+  const writes = await page.evaluate(() => {
+    const controls = window as unknown as { release: () => void }
+    controls.release()
+    return document.body.dataset.writes
+  })
+  expect(writes).toBe('1')
+  await expect(page.locator('#poses')).toBeHidden()
+  await expect(page.locator('.nameplate.self')).toHaveText('最後')
+  const saved = await profile(page)
+  expect(saved.name).toBe('最後')
+  expect(saved.avatar.hair).not.toBe(first.avatar.hair)
+})
+
 test('見た目の変更を保存せずに閉じると元のプレビューに戻る', async ({ page }) => {
   await page.goto('/')
   await editor(page)

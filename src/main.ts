@@ -111,13 +111,16 @@ async function start() {
 }
 function openAvatar() {
   const session = generation
-  editAvatar(me, () => {
-    if (session !== generation) return
-    if (view) {
-      profile()
-      roster()
-    } else prepare()
-  })
+  editAvatar(
+    me,
+    () => session === generation,
+    () => {
+      if (view) {
+        profile()
+        roster()
+      } else prepare()
+    },
+  )
 }
 function initMedia() {
   media = new OfficeMedia({
