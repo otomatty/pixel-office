@@ -138,7 +138,6 @@ test('ログアウト後にアバター保存の応答が届いても次の保�
     await route.fulfill({ response })
   })
   const login = page.getByRole('link', { name: 'デモにログイン' })
-  const received = page.waitForResponse('**/api/profile')
   try {
     await page.getByRole('button', { name: '保存' }).click()
     await sent
@@ -150,8 +149,12 @@ test('ログアウト後にアバター保存の応答が届いても次の保�
   } finally {
     release()
   }
-  await (await received).finished()
+  // Wait for the entire submission queue, including the cancelled write.
+  await page.evaluate(async (url) => {
+    const forms: typeof import('../src/forms') = await import(url)
+    await forms.avatarWrite
+  }, '/src/forms.ts')
+  expect(writes).toBe(1)
   await expect(login).toBeVisible()
   await expect(page.locator('#preview')).toHaveCount(0)
-  expect(writes).toBe(1)
 })

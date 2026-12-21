@@ -28,7 +28,7 @@ const parts = {
 const keys = Object.keys(parts) as (keyof Avatar)[]
 
 // The editor may be closed and reopened before the previous PATCH returns.
-let avatarWrite = Promise.resolve()
+export let avatarWrite = Promise.resolve()
 
 export function editAvatar(user: Profile, accountActive: () => boolean, onSaved: () => void) {
   const draft = { ...user.avatar }
