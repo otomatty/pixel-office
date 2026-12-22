@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Response } from '@playwright/test'
 import type { Member, Session } from '../src/types'
 
 test('招待を受けたメンバーは管理できず、削除すると接続とセッションが無効になる', async ({
@@ -73,6 +73,91 @@ test('招待中のメールアドレスを検索してリンクを再表示し�
     maxRedirects: 0,
   })
   expect(denied.headers().location).toBe('/?denied=1')
+})
+
+test('招待の取り消し失敗時は再試行でき、応答消失時は削除済みの招待とリンクが消える', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('設定').click()
+  await button('メンバー管理').click()
+  const email = crypto.randomUUID() + '@example.org'
+  await page.getByPlaceholder('name@example.com').fill(email)
+  await button('招待リンクを作成').click()
+  const row = page.locator('#all-members .person').filter({ hasText: email })
+  const link = page.getByRole('textbox', { name: '招待リンク', exact: true })
+  await expect(link).toBeVisible()
+  const cancel = row.getByRole('button', { name: '招待を取り消す' })
+  await page.route(
+    '**/api/members/*',
+    (route) => route.fulfill({ status: 503, json: { error: '招待を取り消せませんでした' } }),
+    { times: 1 },
+  )
+  page.once('dialog', (dialog) => dialog.accept())
+  await cancel.click()
+  await expect(page.locator('#notice')).toHaveText('招待を取り消せませんでした')
+  await expect(cancel).toBeEnabled()
+  await expect(link).toBeVisible()
+
+  await page.route(
+    '**/api/members/*',
+    async (route) => {
+      const response = await route.fetch()
+      expect(response.ok()).toBe(true)
+      await route.abort('timedout')
+    },
+    { times: 1 },
+  )
+  page.once('dialog', (dialog) => dialog.accept())
+  await cancel.click()
+  await expect(row).toHaveCount(0)
+  await expect(link).toHaveCount(0)
+})
+
+test('並行削除で古い一覧の応答が遅れても、残ったメンバーの削除失敗を通知する', async ({ page }) => {
+  const first = { id: 'a', name: '一人目', email: 'a@example.org', admin: false, invited: false }
+  const second = { ...first, id: 'b', name: '二人目', email: 'b@example.org' }
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let reads = 0
+  await page.route('**/api/members', async (route) => {
+    const request = ++reads
+    if (request === 2) await gate
+    const members = request < 3 ? [first, second] : [{ ...first, name: '更新後の名前' }]
+    await route.fulfill({ json: members })
+  })
+  await page.route('**/api/members/a', (route) =>
+    route.fulfill({ status: 503, json: { error: '一人目の削除に失敗しました' } }),
+  )
+  await page.route('**/api/members/b', (route) => route.fulfill({ status: 204 }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '設定', exact: true }).click()
+  await page.getByRole('button', { name: 'メンバー管理' }).click()
+  const row = (email: string) => page.locator('#all-members .person').filter({ hasText: email })
+  const remove = async (email: string) => {
+    page.once('dialog', (dialog) => dialog.accept())
+    await row(email).getByRole('button', { name: 'メンバーを削除' }).click()
+  }
+  let delayed: Promise<Response>
+  try {
+    await remove(first.email)
+    await expect.poll(() => reads).toBe(2)
+    await remove(second.email)
+    await expect(row(first.email)).toContainText('更新後の名前')
+    await expect(row(second.email)).toHaveCount(0)
+    await expect(page.locator('#notice')).toHaveText('一人目の削除に失敗しました')
+
+    delayed = page.waitForResponse('**/api/members')
+  } finally {
+    release()
+  }
+  expect(await (await delayed).finished()).toBeNull()
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+  await expect(row(first.email)).toContainText('更新後の名前')
+  await expect(row(second.email)).toHaveCount(0)
 })
 
 test('Google ログインの準備不足、認証失敗、招待対象外を区別する', async ({ page }) => {

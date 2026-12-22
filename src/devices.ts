@@ -42,7 +42,11 @@ export class LocalDevices {
   }
 
   async switchDevice(kind: 'mic' | 'camera', deviceId: string) {
-    if (this.live[kind] || this.pending[kind]) await this.open(kind, deviceId)
+    if (!this.live[kind] && !this.pending[kind]) return
+    // Retire the deselected source before waiting for permission. A disconnect
+    // can invalidate the picker, and only live tracks are restored on rejoin.
+    if (this.live[kind]) this.set(kind)
+    await this.open(kind, deviceId)
   }
 
   private async open(kind: Device, deviceId?: string) {

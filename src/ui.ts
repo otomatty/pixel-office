@@ -112,18 +112,25 @@ export async function api<T>(
   const active = url === 'session' ? undefined : account
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (active) headers.set('X-Pixel-Account', active.id)
-  const response = await fetch('/api/' + url, {
-    method,
-    headers,
-    signal: signal ?? (url === 'logout' ? AbortSignal.timeout(12000) : undefined),
-    body: data ? JSON.stringify(data) : undefined,
-  })
-  if (!response.ok) {
-    if (response.status === 401 && active && active === account) active.expired()
-    const result = await response.json().catch(() => null)
-    throw new Error(result?.error || '処理できませんでした。もう一度お試しください。')
+  const deadline = signal ?? AbortSignal.timeout(12000)
+  try {
+    const response = await fetch('/api/' + url, {
+      method,
+      headers,
+      signal: deadline,
+      body: data ? JSON.stringify(data) : undefined,
+    })
+    if (!response.ok) {
+      if (response.status === 401 && active && active === account) active.expired()
+      const result = await response.json().catch(() => null)
+      throw new Error(result?.error || '処理できませんでした。もう一度お試しください。')
+    }
+    return response.status === 204 ? (null as T) : await response.json()
+  } catch (err) {
+    if (!signal && deadline.aborted)
+      throw new Error('応答がありません。接続と保存内容を確認して、もう一度お試しください。')
+    throw err
   }
-  return response.status === 204 ? (null as T) : response.json()
 }
 export function video(stream: MediaStream, cls = '') {
   const el = document.createElement('video')

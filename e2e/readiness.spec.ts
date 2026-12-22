@@ -54,6 +54,33 @@ test('機器の許可が得られなくても入室はでき、ブラウザの�
   await expect(page.getByRole('button', { name: 'カメラをオン' })).toBeVisible()
 })
 
+test('入室時の設定保存がタイムアウトしたら、再試行で入室できる', async ({ page }) => {
+  await page.goto('/?ready')
+  const enter = page.getByRole('button', { name: 'オフィスに入る' })
+  await expect(enter).toBeVisible()
+  await page.evaluate(() => {
+    const request = window.fetch
+    const timeout = AbortSignal.timeout
+    // Expire only the first save. The next request must use a fresh signal.
+    AbortSignal.timeout = () => timeout(0)
+    window.fetch = async (url, init) => {
+      if (url !== '/api/profile') return request(url, init)
+      window.fetch = request
+      AbortSignal.timeout = timeout
+      const signal = init?.signal
+      if (!signal) throw Error('タイムアウトがありません')
+      signal.throwIfAborted()
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+  })
+  await enter.click()
+  await expect(page.locator('#notice')).toContainText('応答がありません')
+  await enter.click()
+  await expect(page.locator('.link-state.live')).toBeVisible()
+})
+
 test('ログアウト通信の完了前にカメラを止め、失敗時は再試行できる', async ({ page }) => {
   await page.goto('/?ready')
   await page.getByRole('button', { name: 'カメラをオン' }).click()
@@ -89,7 +116,9 @@ test('ログアウト通信の完了前にカメラを止め、失敗時は再�
   expect((await (await page.request.get('/api/session')).json()).user).toBeNull()
 })
 
-test('ログアウト後にアバター保存の応答が届いても入室画面を開き直さない', async ({ page }) => {
+test('ログアウト後にアバター保存の応答が届いても次の保存を送らず入室画面を開き直さない', async ({
+  page,
+}) => {
   await page.goto('/?ready')
   await page.getByRole('button', { name: '見た目を変更' }).click()
   let release!: () => void
@@ -100,24 +129,32 @@ test('ログアウト後にアバター保存の応答が届いても入室画�
   const sent = new Promise<void>((resolve) => {
     saved = resolve
   })
+  let writes = 0
   await page.route('**/api/profile', async (route) => {
+    writes++
     const response = await route.fetch()
     saved()
     await gate
     await route.fulfill({ response })
   })
   const login = page.getByRole('link', { name: 'デモにログイン' })
-  const received = page.waitForResponse('**/api/profile')
   try {
     await page.getByRole('button', { name: '保存' }).click()
     await sent
+    await page.getByRole('textbox', { name: '表示名' }).fill('未送信の名前')
+    await page.getByRole('button', { name: '保存' }).click()
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'ログアウト' }).click()
     await expect(login).toBeVisible()
   } finally {
     release()
   }
-  await (await received).finished()
+  // Wait for the entire submission queue, including the cancelled write.
+  await page.evaluate(async (url) => {
+    const forms: typeof import('../src/forms') = await import(url)
+    await forms.avatarWrite
+  }, '/src/forms.ts')
+  expect(writes).toBe(1)
   await expect(login).toBeVisible()
   await expect(page.locator('#preview')).toHaveCount(0)
 })

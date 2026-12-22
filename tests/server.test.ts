@@ -297,6 +297,7 @@ test('期限切れの受信者は休止から復帰した直後も配信対象�
       this.events.push(JSON.parse(value))
     },
     close() {},
+    serializeAttachment() {},
     deserializeAttachment() {
       return {
         player: { id, presence: 'ok' },
@@ -526,7 +527,7 @@ test('デモの初回名は重複せず、再訪時と招待からの入室時�
 
 test('再接続時は旧接続を失効させ、位置を引き継いでも配信は再開しない。満員時は入室を拒否する', () => {
   class Socket {
-    readyState = WebSocket.OPEN
+    readyState: WebSocket['readyState'] = WebSocket.OPEN
     tags: string[] = []
     messages: ServerEvent[] = []
     attachment: unknown
@@ -541,7 +542,7 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
       this.attachment = structuredClone(state)
     }
     deserializeAttachment() {
-      return this.attachment
+      return structuredClone(this.attachment)
     }
   }
   class Pair {
@@ -596,6 +597,40 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
     expect(room.peers.size).toBe(2)
     room.revoke(alice.id)
     expect(current.closed).toEqual({ code: 4001, reason: 'revoked' })
+
+    // The new tab can join before the previous close callback runs.
+    sockets.length = 0
+    const closing = connect(alice)
+    const previous = room.peers.get(alice.id)!.socket
+    room.receive(previous, JSON.stringify({ type: 'update', patch: { z: 3 } }))
+    closing.readyState = WebSocket.CLOSING
+    const resumed = new Room(ctx)
+    const updated = { ...alice, name: '再入室', avatar: { ...alice.avatar, hair: 4 } }
+    resumed.store.save(updated)
+    resumed.updateProfile(updated)
+    resumed.connect({ ...updated }, 'fresh', expires)
+    expect(resumed.peers.get(alice.id)!.player).toMatchObject({
+      z: 3,
+      name: updated.name,
+      avatar: updated.avatar,
+    })
+    resumed.close(previous)
+    expect(resumed.peers.get(alice.id)!.token).toBe('fresh')
+
+    // The old socket can still be CLOSING when its replacement has gone.
+    const token = resumed.store.login(alice.id)
+    const fresh = resumed.peers.get(alice.id)!.socket
+    resumed.connect({ ...bob }, 'observer', expires)
+    const observer = sockets.at(-1)!
+    resumed.receive(fresh, JSON.stringify({ type: 'update', patch: { z: 4 } }))
+    resumed.close(fresh)
+    sockets.splice(0, sockets.length, closing, observer)
+    const awakened = new Room(ctx)
+    awakened.close(previous)
+    expect(awakened.store.session(token)!.user.z).toBe(4)
+    expect(observer.messages.filter((m) => m.type === 'leave')).toEqual([
+      { type: 'leave', id: alice.id },
+    ])
 
     // Simulate 50 already connected members after hibernation.
     sockets.length = 0
@@ -785,6 +820,46 @@ test('休止復帰時は切断中や状態がない接続を復元せず、退�
   expect(empty.peers.size).toBe(0)
 })
 
+test('休止中に切断した接続の最終位置と退出通知を一度だけ処理する', () => {
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const socket = room.peers.get(a.id)!.socket
+  const token = room.store.login(a.id)
+  room.receive(socket, JSON.stringify({ type: 'update', patch: { z: 2 } }))
+  expect(room.store.session(token)!.user.z).toBe(spawn.z)
+  a.readyState = WebSocket.CLOSING
+  const resumed = wake()
+  expect(resumed.peers.has(a.id)).toBe(false)
+  resumed.close(socket)
+  resumed.close(socket)
+  expect(resumed.store.session(token)!.user.z).toBe(2)
+  expect(b.messages.filter((m) => m.type === 'leave')).toEqual([{ type: 'leave', id: a.id }])
+})
+
+test('退出待ちに保存したアバターを最後の位置保存で巻き戻さない', () => {
+  const { sockets, wake } = connectedPair()
+  const [a, b] = sockets
+  const room = wake()
+  const socket = room.peers.get(a.id)!.socket
+  const token = room.store.login(a.id)
+  room.receive(socket, JSON.stringify({ type: 'update', patch: { z: 3, dir: 1 } }))
+  a.readyState = WebSocket.CLOSING
+  const resumed = wake()
+  const user = resumed.store.session(token)!.user
+  const avatar = { ...user.avatar, hair: (user.avatar.hair + 1) % 8 }
+  const updated = { ...user, name: '変更後', avatar }
+  resumed.store.save(updated)
+  resumed.updateProfile(updated)
+  expect(b.messages.some((event) => event.type === 'join')).toBe(false)
+  // The object may hibernate a second time before the close event arrives.
+  const next = wake()
+  next.close(socket)
+  expect(next.store.session(token)!.user).toMatchObject({ name: '変更後', avatar, z: 3, dir: 1 })
+})
+
 test('期限ちょうどに接続を失効させ、切断開始後は個別の応答も送らない', () => {
   const {
     sockets: [a, b],
@@ -867,5 +942,43 @@ test('デモと招待の識別子を Google の識別子と別に扱う', () => 
     [member.email, invited.id],
   ]) {
     expect(db.google({ ...member, email, sub }, owner.email)).toBeUndefined()
+  }
+})
+
+test('通信が集中した直後の共有停止で次の発表者に交代できる', () => {
+  const {
+    sockets: [a, b],
+    wake,
+  } = connectedPair()
+  const room = wake()
+  const first = room.peers.get(a.id)!.socket
+  const second = room.peers.get(b.id)!.socket
+  const now = Date.now()
+  setSystemTime(now)
+  try {
+    const send = (event: unknown) => room.receive(first, JSON.stringify(event))
+    send({ type: 'share', active: true, request: 1 })
+    expect(a.messages.at(-1)).toMatchObject({ type: 'share', accepted: true })
+    const signal = { type: 'signal', to: b.id, data: { session: 'test', candidate: {} } }
+    for (let i = 1; i < 120; i++) send(signal)
+    const replies = a.messages.length
+    send({ type: 'ping' })
+    send({ type: 'share', active: true, request: 2 })
+    send({ type: 'update', patch: { share: false } })
+    send({ type: 'share', active: false, request: 'invalid' })
+    const stop = JSON.stringify({ type: 'share', active: false, request: 2 })
+    room.receive(first, stop.padEnd(129))
+    expect(a.messages).toHaveLength(replies)
+    expect(room.peers.get(a.id)!.player.share).toBe(true)
+    room.receive(first, stop.padEnd(128))
+    expect(b.messages.at(-1)).toEqual({ type: 'update', id: a.id, patch: { share: false } })
+    expect(wake().peers.get(a.id)!.player.share).toBe(false)
+    send({ type: 'share', active: true, request: 3 })
+    expect(a.messages).toHaveLength(replies)
+    setSystemTime(now + 1500)
+    room.receive(second, JSON.stringify({ type: 'share', active: true, request: 1 }))
+    expect(b.messages.at(-1)).toMatchObject({ type: 'share', accepted: true })
+  } finally {
+    setSystemTime()
   }
 })

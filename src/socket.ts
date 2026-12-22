@@ -58,7 +58,8 @@ export class OfficeSocket {
       if (this.closed || this.ws !== ws) return
       this.traffic?.('receive', data)
       const event: ServerEvent = JSON.parse(data)
-      if (this.connected || event.type === 'init') this.waitingSince = undefined
+      // Incoming updates only prove that the server can still reach us.
+      if (event.type === (this.connected ? 'pong' : 'init')) this.waitingSince = undefined
       if (event.type === 'disconnect') {
         this.dispose()
         this.lost(event.code)

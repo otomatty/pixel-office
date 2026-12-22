@@ -11,27 +11,34 @@ type Attachment = {
   saved: number
   knocked: number
 }
-type Peer = Attachment & { socket: WebSocket; window: number; received: number; posts: number }
+type Connection = Attachment & { socket: WebSocket }
+type Peer = Connection & { window: number; received: number; posts: number }
 
 function send(socket: WebSocket, event: ServerEvent) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event))
 }
 
-function persist({ player, expires, token, saved, knocked, socket }: Peer) {
+function persist({ player, expires, token, saved, knocked, socket }: Connection) {
   socket.serializeAttachment({ player, expires, token, saved, knocked } satisfies Attachment)
 }
 
 export class Room {
   readonly peers = new Map<string, Peer>()
+  private readonly closing = new Map<string, Connection>()
   readonly store: Store
 
   constructor(private ctx: DurableObjectState) {
     this.store = new Store(ctx.storage.sql)
     // Hibernation can reset the JS instance without closing the sockets.
     for (const socket of ctx.getWebSockets()) {
-      if (socket.readyState !== WebSocket.OPEN) continue
       const state: Attachment | null = socket.deserializeAttachment()
       if (!state) continue
+      // The close callback can wake the room. Keep the final position out of
+      // the live roster until the callback consumes it exactly once.
+      if (socket.readyState !== WebSocket.OPEN) {
+        this.closing.set(state.player.id, { ...state, socket })
+        continue
+      }
       this.peers.set(state.player.id, { ...state, socket, window: 0, received: 0, posts: 0 })
     }
   }
@@ -57,10 +64,11 @@ export class Room {
 
   connect(user: Profile, token: string, expires: number) {
     const { 0: client, 1: socket } = new WebSocketPair()
-    const old = this.peers.get(user.id)
+    const old = this.peers.get(user.id) ?? this.closing.get(user.id)
     if (old) {
       Object.assign(user, old.player)
-      this.revoke(user.id, 4002)
+      if (this.peers.has(user.id)) this.revoke(user.id, 4002)
+      else this.close(old.socket)
     }
     this.ctx.acceptWebSocket(socket, [user.id])
     if (this.peers.size >= 50) {
@@ -102,9 +110,13 @@ export class Room {
 
   close(socket: WebSocket) {
     const [id] = this.ctx.getTags(socket)
-    const peer = this.peers.get(id)
+    const peer = this.peers.get(id) ?? this.closing.get(id)
     if (!peer || peer.socket !== socket) return
+    // A replaced socket can outlive its replacement in getWebSockets().
+    // Invalidate its attachment so a later wake cannot replay this close.
+    socket.serializeAttachment(null)
     this.peers.delete(id)
+    this.closing.delete(id)
     this.store.checkpoint(peer.player)
     this.broadcast({ type: 'leave', id })
   }
@@ -118,6 +130,13 @@ export class Room {
   }
 
   updateProfile(user: Profile) {
+    // A late close still checkpoints the avatar and can supply a reconnect's
+    // player. Keep the final position, direction and presence from the socket.
+    const pending = this.closing.get(user.id)
+    if (pending) {
+      Object.assign(pending.player, { name: user.name, avatar: user.avatar })
+      persist(pending)
+    }
     const peer = this.peers.get(user.id)
     if (!peer) return
     peer.player = publicPlayer(user)
@@ -164,13 +183,17 @@ export class Room {
     if (!peer || peer.socket !== socket) return
     if (typeof raw !== 'string' || raw.length > 32768) return
     if (now - peer.window >= 1000) Object.assign(peer, { window: now, received: 0, posts: 0 })
-    if (++peer.received > 120) return
+    // A burst of ICE candidates can fill the window while presenting. Allow
+    // only a small stop frame from the current presenter after that point.
+    const limited = ++peer.received > 120
+    if (limited && (!peer.player.share || raw.length > 128)) return
     let event: ClientEvent
     try {
       event = JSON.parse(raw)
     } catch {
       return
     }
+    if (limited && !(event?.type === 'share' && event.active === false)) return
     const { player } = peer
     switch (event?.type) {
       case 'ping':

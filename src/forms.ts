@@ -27,7 +27,10 @@ const parts = {
 }
 const keys = Object.keys(parts) as (keyof Avatar)[]
 
-export function editAvatar(user: Profile, done: () => void) {
+// The editor may be closed and reopened before the previous PATCH returns.
+export let avatarWrite = Promise.resolve()
+
+export function editAvatar(user: Profile, accountActive: () => boolean, onSaved: () => void) {
   const draft = { ...user.avatar }
   openPanel(
     'avatar',
@@ -89,18 +92,24 @@ export function editAvatar(user: Profile, done: () => void) {
   }
   draw()
   const form = $<HTMLFormElement>('form', panel)
-  form.onsubmit = async (e) => {
+  form.onsubmit = (e) => {
     e.preventDefault()
-    const name = $<HTMLInputElement>('input[name=name]').value.trim()
+    const name = $<HTMLInputElement>('input[name=name]', form).value.trim()
     if (!name) return tip('表示名を入力してください')
-    try {
-      const updated = await api<Profile>('profile', 'PATCH', { avatar: draft, name })
-      Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
-      if (panel.contains(form)) closePanel()
-      done()
-    } catch (err) {
-      tip((err as Error).message)
-    }
+    const snapshot = { name, avatar: { ...draft } }
+    const write: Promise<void> = avatarWrite.then(async () => {
+      if (!accountActive()) return
+      try {
+        const updated = await api<Profile>('profile', 'PATCH', snapshot)
+        if (!accountActive()) return
+        Object.assign(user, { name: updated.name, avatar: updated.avatar, first: false })
+        if (write === avatarWrite && panel.contains(form)) closePanel()
+        onSaved()
+      } catch (err) {
+        if (accountActive() && write === avatarWrite) tip((err as Error).message)
+      }
+    })
+    avatarWrite = write
   }
 }
 
@@ -199,6 +208,9 @@ export async function admin() {
   let members: Member[] = []
   let request = 0
   let selected = ''
+  // A later refresh can supersede the one started by a failed DELETE.
+  // Keep each failure until a current list confirms what is still present.
+  const failedRemovals = new Map<string, string>()
   function showLink(member: Member, link: string) {
     selected = member.id
     url.innerHTML =
@@ -260,14 +272,17 @@ export async function admin() {
           remove.disabled = true
           try {
             await api('members/' + encodeURIComponent(member.id), 'DELETE')
-            if (selected === member.id) url.replaceChildren()
-            members = members.filter((m) => m.id !== member.id)
-            render()
-            await refresh()
           } catch (err) {
-            remove.disabled = false
-            tip((err as Error).message)
+            // The deletion may have committed before the reply was lost.
+            failedRemovals.set(member.id, (err as Error).message)
+            await refresh()
+            return
           }
+          if (!list.isConnected) return
+          if (selected === member.id) url.replaceChildren()
+          members = members.filter((m) => m.id !== member.id)
+          render()
+          await refresh()
         }
       }
       list.append(row)
@@ -275,6 +290,7 @@ export async function admin() {
     if (!list.childElementCount) list.innerHTML = '<p>該当するメンバーはいません</p>'
   }
   async function refresh() {
+    if (!list.isConnected) return
     const current = ++request
     try {
       const result = await api<Member[]>('members')
@@ -283,9 +299,14 @@ export async function admin() {
       if (!members.some((m) => m.invited && m.id === selected)) url.replaceChildren()
       search.oninput = render
       render()
+      const errors = new Set(members.map((m) => failedRemovals.get(m.id)).filter(Boolean))
+      failedRemovals.clear()
+      if (errors.size) tip([...errors].join(' '))
     } catch (err) {
       if (!list.isConnected || current !== request) return
       search.oninput = null
+      summary.textContent = 'メンバー・招待中'
+      url.replaceChildren()
       list.innerHTML = action('retry-list', '再読み込み', '一覧を再読み込み', 'btn full')
       $('button', list).onclick = refresh
       tip((err as Error).message)
