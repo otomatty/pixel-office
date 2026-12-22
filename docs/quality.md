@@ -12,6 +12,8 @@ bun run format:check
 bun run test:coverage
 ```
 
+インストール後は `bun run verify` で型、Lint、整形、単体テストとカバレッジの 4 コマンドをまとめて実行できます。
+
 ## GitHub Actions の確認方法
 
 [CI](../.github/workflows/ci.yml) は PR、main への push、手動実行で次の4ジョブを並列実行します。PR を更新すると同じ PR の古い実行を取り消します。
@@ -20,7 +22,7 @@ bun run test:coverage
 | --- | --- |
 | Static checks | TypeScript の型、Vite+ の Lint とフォーマット。警告も修正対象です。 |
 | Unit tests and coverage | Bun の単体テストと行カバレッジ。実行結果は Actions のジョブ概要、詳細は `unit-coverage` の成果物で確認できます。 |
-| Browser and visual regression | Playwright で仮想機器を使い、通話と画面共有を含む E2E と朝・夜の描画比較を行います。 |
+| Browser and visual regression | Playwright で仮想機器の通話、画面共有、朝・夜の描画を確認した後、一時 TURN を経由する試験を別に実行します。 |
 | Production build and capacity | 一時サーバーで50接続を検証し、公開用ビルドを Miniflare と Chromium で動かし、ステージングと本番の両方で Cloudflare のドライランを行います。 |
 
 単体テストが読み込んだファイルを対象に、LCOV の実行行数の合計を計測行数の合計で割り、丸める前の値が **90%以上** であることを確認します。Bun のテキスト出力はファイルごとの割合を平均するため、数値が異なることがあります。ブラウザでのみ読み込む画面などはこの数値に含まれません。
@@ -34,17 +36,22 @@ bun run test:coverage
 ```sh
 bunx playwright install --with-deps --no-shell chromium
 bun run e2e
+bun run e2e:relay
 bun tests/capacity.ts
 bun run test:production --browser
 bunx cf deploy --prebuilt --dry-run
 ```
 
-- CI はロックファイルに対応する Chromium を使用します。各テストは別のブラウザセッションを使い、同じ一時フロアで競合しないよう1ワーカーで実行します。CI では ICE 候補が見つからない場合もメディア受信の確認を必須とします。ローカルでは[テスト用 TURN](media.md#確認方法)を使えます。
+- CI はロックファイルに対応する Chromium を使用します。各テストは別のブラウザセッションを使い、同じ一時フロアで競合しないよう1ワーカーで実行します。CI では ICE 候補が見つからない場合もメディア受信の確認を必須とします。
+- `bun run e2e:relay` には Docker と Bash を使います。[スクリプト](../scripts/test-relay.sh) がダイジェストで固定した coturn を起動し、ループバック上の一時 TCP ポートと毎回異なるパスワードでブラウザを接続します。終了時にはコンテナを停止します。`BASE_URL` は解除してください。
+- `@relay` の 3 件で、中継パケットの往復、認証の再取得中の映像継続、カメラ・画面共有・音声の受信と停止を確認します。認証発行 API を模擬し、直接接続に切り替わらないよう中継を指定します。本番プロバイダーと社内・在宅回線の検証は[別途実施](release.md)します。
 - 失敗時は Actions の `browser-failures` を7日間保存します。展開後に `bunx playwright show-report 展開先` で失敗した操作、トレース、画面と差分を確認できます。CI はデモ専用です。公開先や実際の認証情報を指定しないでください。
 - [描画テスト](../e2e/visual.spec.ts)は800 × 500、画質「中」、日本時間の朝9時半と夜9時半に固定し、名前やボタンを除いて WebGL の出力を比較します。色差のしきい値は0.13、許容する画素数は0.3%です。見た目を意図的に変更した場合に限り、Linux で `bun run e2e e2e/visual.spec.ts --update-snapshots=changed` を実行し、両方の画像を目視確認してコミットします。通常実行では基準画像を作成・変更しません。
 - 50接続試験では全員が同じ位置を5回ずつ送った場合も各相手に1回だけ届くことを確認します。全員の音声・映像負荷、実際の Google ログイン、インターネット越しの通話は[実環境で別途確認](release.md)します。
 
 ## ミューテーションテスト
+
+PR では `Mutation score` のジョブ概要に、対象外の実装変更、テスト定義の削除や変更、除外の追加、基準画像・検査設定の変更を差分から抽出して表示します。レビューの手がかりとして使い、テスト名の変更なども人が確認してください。これらの案内はスコアの合否に影響しません。
 
 [StrykerJS](https://stryker-mutator.io/docs/stryker-js/introduction/) が一度に1か所ずつ条件式や演算子を変更し、Bun のテストがその変更を検出できるかを調べます。テストが通ってしまった変更は HTML レポートの `Survived` から確認できます。
 

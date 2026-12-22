@@ -195,7 +195,7 @@ test('再交渉中に重なった TURN 更新は最新の設定で一度だけ�
 const relayServers = process.env.MEDIA_TEST_ICE_SERVERS
 if (relayServers) {
   const lease = { iceServers: JSON.parse(relayServers), expiresIn: 3600 }
-  test('指定した実際の TURN を通してテストパケットが往復する', async ({ page }) => {
+  test('@relay 指定した実際の TURN を通してテストパケットが往復する', async ({ page }) => {
     await enableTurn(page)
     await page.route('**/api/turn', (route) => route.fulfill({ json: lease }))
     await page.goto('/')
@@ -204,7 +204,7 @@ if (relayServers) {
     await expect(panel.getByRole('status')).toContainText('成功', { timeout: 25000 })
   })
 
-  test('中継中の2人が異なる時刻に認証を更新しても同じ接続で映像を受け取れる', async ({
+  test('@relay 中継中の2人が異なる時刻に認証を更新しても同じ接続で映像を受け取れる', async ({
     page,
     browser,
     baseURL,

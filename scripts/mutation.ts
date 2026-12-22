@@ -2,7 +2,13 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Stryker } from '@stryker-mutator/core'
-import { measure, minimumScore, mutationTargets, overallMinimum } from './mutation-policy.ts'
+import {
+  measure,
+  minimumScore,
+  mutationTargets,
+  overallMinimum,
+  reviewChecks,
+} from './mutation-policy.ts'
 
 function changedFiles(base: string) {
   const sha = execFileSync(
@@ -10,11 +16,32 @@ function changedFiles(base: string) {
     ['rev-parse', '--verify', '--end-of-options', base + '^{commit}'],
     { encoding: 'utf8' },
   ).trim()
-  return execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', sha + '...HEAD', '--'], {
-    encoding: 'utf8',
-  })
+  const files = execFileSync(
+    'git',
+    ['diff', '--name-only', '--no-renames', '-z', sha + '...HEAD', '--'],
+    {
+      encoding: 'utf8',
+    },
+  )
     .split('\0')
     .filter(Boolean)
+  const tests = execFileSync(
+    'git',
+    [
+      'diff',
+      '--no-color',
+      '--no-renames',
+      '-U0',
+      sha + '...HEAD',
+      '--',
+      'tests/*.test.ts',
+      'e2e/*.spec.ts',
+    ],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  )
+  const notes = reviewChecks(files, tests)
+  if (notes.length) report('### レビューで確認する項目\n\n- ' + notes.join('\n- ') + '\n')
+  return files
 }
 
 function report(text: string) {

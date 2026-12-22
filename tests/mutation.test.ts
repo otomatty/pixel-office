@@ -1,5 +1,21 @@
 import { expect, test } from 'bun:test'
-import { measure, minimumScore, mutationTargets } from '../scripts/mutation-policy'
+import { measure, minimumScore, mutationTargets, reviewChecks } from '../scripts/mutation-policy'
+
+test('PR の検証範囲外やテストの除外、基準画像・検査設定の変更を報告する', () => {
+  expect(reviewChecks(['src/settings.ts', 'docs/quality.md'], "+test('追加', () => {})")).toEqual(
+    [],
+  )
+  const notes = reviewChecks(
+    ['src/devices.ts', 'e2e/visual.spec.ts-snapshots/day.png', 'scripts/coverage.ts'],
+    "-test('以前の名前', () => {})\n+  test.skip('新しい名前', () => {})",
+  )
+  expect(notes).toHaveLength(5)
+  expect(notes.join('')).not.toContain('新しい名前')
+  expect(reviewChecks(['.github/workflows/ci.yml'], '+test.describe.only(')).toHaveLength(2)
+  expect(reviewChecks([], '+  maxDiffPixelRatio: 0.01,')).toHaveLength(1)
+  expect(reviewChecks([], "+  const fixture = 'maxDiffPixelRatio: 0.01'")).toEqual([])
+  expect(reviewChecks([], "+  const fixture = 'test.skip()'")).toEqual([])
+})
 
 test('PR は変更された対象だけを検証し、テストや共有設定を変更した場合は全件実行する', () => {
   const all = Object.keys(minimumScore)
