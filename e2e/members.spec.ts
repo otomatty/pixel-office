@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Response } from '@playwright/test'
 import type { Member, Session } from '../src/types'
 
 test('招待を受けたメンバーは管理できず、削除すると接続とセッションが無効になる', async ({
@@ -141,6 +141,7 @@ test('並行削除で古い一覧の応答が遅れても、残ったメンバ�
     page.once('dialog', (dialog) => dialog.accept())
     await row(email).getByRole('button', { name: 'メンバーを削除' }).click()
   }
+  let delayed: Promise<Response>
   try {
     await remove(first.email)
     await expect.poll(() => reads).toBe(2)
@@ -148,9 +149,15 @@ test('並行削除で古い一覧の応答が遅れても、残ったメンバ�
     await expect(row(first.email)).toContainText('更新後の名前')
     await expect(row(second.email)).toHaveCount(0)
     await expect(page.locator('#notice')).toHaveText('一人目の削除に失敗しました')
+
+    delayed = page.waitForResponse('**/api/members')
   } finally {
     release()
   }
+  expect(await (await delayed).finished()).toBeNull()
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+  await expect(row(first.email)).toContainText('更新後の名前')
+  await expect(row(second.email)).toHaveCount(0)
 })
 
 test('Google ログインの準備不足、認証失敗、招待対象外を区別する', async ({ page }) => {
