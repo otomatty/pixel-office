@@ -297,6 +297,7 @@ test('期限切れの受信者は休止から復帰した直後も配信対象�
       this.events.push(JSON.parse(value))
     },
     close() {},
+    serializeAttachment() {},
     deserializeAttachment() {
       return {
         player: { id, presence: 'ok' },
@@ -541,7 +542,7 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
       this.attachment = structuredClone(state)
     }
     deserializeAttachment() {
-      return this.attachment
+      return structuredClone(this.attachment)
     }
   }
   class Pair {
@@ -615,6 +616,21 @@ test('再接続時は旧接続を失効させ、位置を引き継いでも配�
     })
     resumed.close(previous)
     expect(resumed.peers.get(alice.id)!.token).toBe('fresh')
+
+    // The old socket can still be CLOSING when its replacement has gone.
+    const token = resumed.store.login(alice.id)
+    const fresh = resumed.peers.get(alice.id)!.socket
+    resumed.connect({ ...bob }, 'observer', expires)
+    const observer = sockets.at(-1)!
+    resumed.receive(fresh, JSON.stringify({ type: 'update', patch: { z: 4 } }))
+    resumed.close(fresh)
+    sockets.splice(0, sockets.length, closing, observer)
+    const awakened = new Room(ctx)
+    awakened.close(previous)
+    expect(awakened.store.session(token)!.user.z).toBe(4)
+    expect(observer.messages.filter((m) => m.type === 'leave')).toEqual([
+      { type: 'leave', id: alice.id },
+    ])
 
     // Simulate 50 already connected members after hibernation.
     sockets.length = 0

@@ -112,6 +112,9 @@ export class Room {
     const [id] = this.ctx.getTags(socket)
     const peer = this.peers.get(id) ?? this.closing.get(id)
     if (!peer || peer.socket !== socket) return
+    // A replaced socket can outlive its replacement in getWebSockets().
+    // Invalidate its attachment so a later wake cannot replay this close.
+    socket.serializeAttachment(null)
     this.peers.delete(id)
     this.closing.delete(id)
     this.store.checkpoint(peer.player)
